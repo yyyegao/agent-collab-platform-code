@@ -1,0 +1,221 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+* {
+  box-sizing: border-box;
+}
+
+:root {
+  --color-bg: #f9f7f4;
+  --color-surface: #ffffff;
+  --color-border: #e8e2d9;
+  --color-accent: #e85d04;
+  --color-accent-violet: #7c3aed;
+}
+
+html {
+  color-scheme: light;
+}
+
+body {
+  margin: 0;
+  font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+  -webkit-font-smoothing: antialiased;
+  background-color: var(--color-bg);
+  color: #1c1917;
+  min-height: 100vh;
+}
+
+#root {
+  min-height: 100vh;
+}
+
+/* 滚动条 */
+::-webkit-scrollbar { width: 6px; height: 6px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb { background: #ddd3c4; border-radius: 3px; }
+::-webkit-scrollbar-thumb:hover { background: #c9bca8; }
+
+/* === 按钮 === */
+.btn-warm {
+  @apply px-5 py-2.5 rounded-xl font-medium text-sm transition-all duration-200;
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  color: #1c1917;
+  box-shadow: 0 1px 2px rgba(0,0,0,0.04);
+}
+.btn-warm:hover {
+  background: #f9f7f4;
+  box-shadow: 0 2px 6px rgba(0,0,0,0.06);
+  transform: translateY(-1px);
+}
+.btn-warm:active { transform: translateY(0); }
+
+.btn-accent {
+  @apply px-5 py-2.5 rounded-xl font-medium text-sm transition-all duration-200;
+  background: var(--color-accent);
+  color: white;
+  box-shadow: 0 1px 3px rgba(232,93,4,0.3);
+}
+.btn-accent:hover {
+  background: #d45203;
+  box-shadow: 0 3px 8px rgba(232,93,4,0.35);
+  transform: translateY(-1px);
+}
+
+.btn-ghost-warm {
+  @apply px-4 py-2 rounded-xl text-sm font-medium transition-all duration-200;
+  color: #57534e;
+  background: transparent;
+}
+.btn-ghost-warm:hover {
+  background: #f3efe9;
+  color: #1c1917;
+}
+
+/* === 卡片 === */
+.card-warm {
+  @apply rounded-2xl border;
+  background: var(--color-surface);
+  border-color: var(--color-border);
+  box-shadow: 0 1px 3px rgba(0,0,0,0.05);
+}
+.card-warm:hover {
+  box-shadow: 0 4px 12px rgba(0,0,0,0.07);
+}
+
+/* === 输入框 === */
+.input-warm {
+  @apply w-full px-4 py-3 rounded-xl border text-sm;
+  background: var(--color-surface);
+  border-color: var(--color-border);
+  color: #1c1917;
+  transition: all 0.2s;
+}
+.input-warm:focus {
+  outline: none;
+  border-color: var(--color-accent);
+  box-shadow: 0 0 0 3px rgba(232,93,4,0.1);
+}
+.input-warm::placeholder {
+  color: #a8a29e;
+}
+
+/* === 消息气泡 === */
+.message-bubble-user {
+  background: var(--color-accent);
+  color: white;
+  border-radius: 20px 20px 6px 20px;
+  box-shadow: 0 2px 8px rgba(232,93,4,0.2);
+}
+.message-bubble-agent {
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  color: #1c1917;
+  border-radius: 20px 20px 20px 6px;
+  box-shadow: 0 1px 3px rgba(0,0,0,0.05);
+}
+
+/* === 头像 === */
+.avatar-warm {
+  @apply rounded-full flex items-center justify-center font-semibold text-white;
+  font-weight: 600;
+}
+
+/* === 状态指示器 === */
+.status-online { background: #22c55e; }
+.status-offline { background: #c9bca8; }
+.status-busy { background: var(--color-accent); }
+
+/* === 导航 === */
+.nav-warm {
+  @apply flex items-center gap-3 px-4 py-3 rounded-xl text-sm transition-all duration-200;
+  color: #57534e;
+}
+.nav-warm:hover {
+  background: #f3efe9;
+  color: #1c1917;
+}
+.nav-warm.active {
+  background: #fff3e6;
+  color: var(--color-accent);
+  font-weight: 500;
+}
+
+/* === 分隔线 === */
+.divider-warm {
+  @apply h-px w-full;
+  background: var(--color-border);
+}
+
+/* === 表单标签 === */
+.label-warm {
+  @apply block text-xs font-semibold uppercase tracking-wider mb-2;
+  color: #57534e;
+}
+
+/* === 开关 === */
+.toggle-warm {
+  @apply relative inline-flex h-6 w-11 items-center rounded-full transition-colors duration-200;
+}
+.toggle-warm-checked {
+  background: var(--color-accent);
+}
+.toggle-warm-unchecked {
+  background: #ddd3c4;
+}
+.toggle-warm::after {
+  @apply inline-block h-4 w-4 rounded-full bg-white shadow transition-transform duration-200;
+  content: '';
+}
+.toggle-warm-checked::after { @apply translate-x-6; }
+.toggle-warm-unchecked::after { @apply translate-x-1; }
+
+/* === 弹窗 === */
+.modal-overlay-warm {
+  @apply fixed inset-0 flex items-center justify-center z-50;
+  background: rgba(28,25,23,0.4);
+  backdrop-filter: blur(4px);
+}
+.modal-content-warm {
+  @apply rounded-2xl w-full mx-4 overflow-hidden;
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  animation: modalSlideInWarm 0.2s ease-out;
+  box-shadow: 0 8px 32px rgba(0,0,0,0.12);
+}
+@keyframes modalSlideInWarm {
+  from { opacity: 0; transform: translateY(-12px) scale(0.97); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+@keyframes toastIn {
+  from { opacity: 0; transform: translateX(100%); }
+  to { opacity: 1; transform: translateX(0); }
+}
+
+.animate-toast-in {
+  animation: toastIn 0.3s ease-out;
+}
+
+/* === 标签芯片 === */
+.tag-warm {
+  @apply inline-flex items-center px-2.5 py-1 rounded-full text-xs font-medium;
+  background: #fff3e6;
+  color: var(--color-accent);
+}
+
+/* === 列表项 === */
+.list-item-warm {
+  @apply transition-all duration-150 rounded-xl;
+}
+.list-item-warm:hover {
+  background: #f9f7f4;
+}
+
+/* === 侧边栏 === */
+.sidebar-warm {
+  background: var(--color-surface);
+  border-right: 1px solid var(--color-border);
+}

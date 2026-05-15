@@ -1,0 +1,46 @@
+# Dependencies
+node_modules/
+.pnp
+.pnp.js
+
+# Build outputs
+dist/
+frontend-dist/
+build/
+
+# Test results
+test-results/
+*.log
+
+# OS
+.DS_Store
+Thumbs.db
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# Backend data (workspace-specific)
+backend/workspaces/
+backend/data/
+backend/.env
+backend/*.log
+
+# Frontend env (don't commit secrets)
+frontend/.env
+frontend/.env.local
+frontend/.env.production
+
+# Bot service
+bot-service/node_modules/
+
+# Misc
+*.local
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+
+# Uploads
+backend/uploads/

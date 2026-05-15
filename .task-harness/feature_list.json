@@ -1,0 +1,8 @@
+[
+  {"id": "memory-1", "feature": "Agent 创建时检查重名，同名拒绝创建", "status": "completed"},
+  {"id": "memory-2", "feature": "Workspace 创建时生成 SOUL.md / AGENTS.md / IDENTITY.md / MEMORY.md / USER.md", "status": "completed"},
+  {"id": "memory-3", "feature": "createSession 读取最近对话摘要注入 systemPrompt", "status": "completed"},
+  {"id": "memory-4", "feature": "createSession 读取 memory/ 文件注入上下文", "status": "completed"},
+  {"id": "memory-5", "feature": "实现 /api/memory 路由（GET 搜索 / POST 保存）供 Agent 调用", "status": "completed"},
+  {"id": "memory-6", "feature": "前端创建 Agent 时显示重名错误提示", "status": "completed"}
+]
