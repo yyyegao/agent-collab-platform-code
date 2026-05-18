@@ -53,7 +53,7 @@ app.use('/api/llm', llmRouter);
 app.use('/api/runtime', runtimeRouter);
 app.use('/api/capabilities', capabilitiesRouter);
 app.use('/api/memory', memoryRouter);
-app.use('/api/config', configRouter);
+app.use('/api', configRouter);
 app.use('/api/tasks', tasksRouter);
 app.use('/api/agent-registry', agentRegistryRouter);
 app.use('/api/knowledge', knowledgeRouter);

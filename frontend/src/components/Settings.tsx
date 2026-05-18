@@ -12,208 +12,301 @@ const PROVIDER_DEFAULTS: Record<string, { baseUrl: string; model: string }> = {
   custom: { baseUrl: '', model: '' },
 };
 
+interface ModelConfig {
+  id: string;
+  name: string;
+  provider: string;
+  model: string;
+  apiKey: string;
+  baseUrl: string;
+  appId: string;
+  temperature: number;
+  maxTokens: number;
+}
+
 export const Settings: React.FC = () => {
   const { sessions, currentGroupId, currentSingleSessionId, clearMessages, chatMode } = useAppStore();
   const [theme, setTheme] = useState('light');
   const [notifications, setNotifications] = useState(true);
 
-  const [apiConfig, setApiConfig] = useState({
-    provider: 'minimax',
-    model: 'MiniMax-M2.7-highspeed',
-    apiKey: '',
-    appId: '',
-    baseUrl: 'https://api.minimax.chat/v1',
-    systemPrompt: '',
-  });
+  const [models, setModels] = useState<ModelConfig[]>([]);
+  const [editingModel, setEditingModel] = useState<ModelConfig | null>(null);
+  const [isAddingNew, setIsAddingNew] = useState(false);
 
-  // 启动时从后端加载全局配置
+  // 加载配置
   useEffect(() => {
-    fetch('/api/config')
+    fetch('/api/models')
       .then(r => r.json())
-      .then(cfg => {
-        if (cfg.provider) {
-          setApiConfig(prev => ({
-            ...prev,
-            provider: cfg.provider || prev.provider,
-            model: cfg.model || prev.model,
-            apiKey: cfg.hasApiKey ? prev.apiKey : '', // 不明文返回 key
-            appId: cfg.appId || '',
-            baseUrl: cfg.baseUrl || PROVIDER_DEFAULTS[cfg.provider]?.baseUrl || prev.baseUrl,
-          }));
+      .then(data => {
+        if (data.models) {
+          setModels(data.models);
         }
       })
       .catch(() => {});
-    // 也从 localStorage 读取（兼容旧数据）
-    const saved = localStorage.getItem('apiConfig');
-    if (saved) {
-      try {
-        const parsed = JSON.parse(saved);
-        setApiConfig(prev => ({ ...prev, ...parsed }));
-      } catch {}
-    }
   }, []);
 
-  const handleProviderChange = (provider: string) => {
+  const handleProviderChange = (provider: string, model?: any) => {
     const defaults = PROVIDER_DEFAULTS[provider] || { baseUrl: '', model: '' };
-    setApiConfig(prev => ({
-      ...prev,
-      provider,
-      baseUrl: defaults.baseUrl,
-      model: defaults.model,
-    }));
+    if (model) {
+      model.provider = provider;
+      model.baseUrl = defaults.baseUrl;
+      model.model = defaults.model;
+    }
+    return { ...model, provider, baseUrl: defaults.baseUrl, model: defaults.model };
   };
 
-  const saveConfig = async () => {
+  const saveModel = async (model: ModelConfig) => {
     try {
-      // 保存到后端
-      await fetch('/api/config', {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          provider: apiConfig.provider,
-          model: apiConfig.model,
-          apiKey: apiConfig.apiKey,
-          baseUrl: apiConfig.baseUrl,
-          appId: apiConfig.appId,
-        }),
-      });
-    } catch (e) {
-      console.error('Failed to save config to backend', e);
-    }
-    // 同步到 localStorage
-    localStorage.setItem('apiConfig', JSON.stringify(apiConfig));
-    if (apiConfig.apiKey) {
-      localStorage.setItem('apiKey', apiConfig.apiKey);
-    }
-    localStorage.setItem('appId', apiConfig.appId || '');
-    alert('✅ API 配置已保存');
-  };
-
-  const testConnection = async () => {
-    if (!apiConfig.apiKey) {
-      alert('请先填写 API Key'); return;
-    }
-    try {
-      const res = await fetch('/api/config', {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          provider: apiConfig.provider,
-          model: apiConfig.model,
-          apiKey: apiConfig.apiKey,
-          baseUrl: apiConfig.baseUrl,
-          appId: apiConfig.appId,
-        }),
-      });
-      if (res.ok) {
-        alert('✅ 配置保存成功，可尝试发送消息测试连接');
+      if (model.id.startsWith('model-')) {
+        // 新增
+        const res = await fetch('/api/models', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(model),
+        });
+        if (res.ok) {
+          const saved = await res.json();
+          setModels(prev => [...prev, saved]);
+        }
       } else {
-        alert('❌ 保存失败');
+        // 更新
+        const res = await fetch(`/api/models/${model.id}`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(model),
+        });
+        if (res.ok) {
+          const saved = await res.json();
+          setModels(prev => prev.map(m => m.id === saved.id ? saved : m));
+        }
       }
-    } catch {
-      alert('❌ 保存失败');
+    } catch (e) {
+      console.error('Failed to save model', e);
     }
+    setEditingModel(null);
+    setIsAddingNew(false);
+  };
+
+  const deleteModel = async (id: string) => {
+    if (models.length <= 1) {
+      alert('至少保留一个模型配置'); return;
+    }
+    try {
+      const res = await fetch(`/api/models/${id}`, { method: 'DELETE' });
+      if (res.ok) {
+        setModels(prev => prev.filter(m => m.id !== id));
+      } else {
+        const err = await res.json();
+        alert(err.error || '删除失败');
+      }
+    } catch (e) {
+      alert('删除失败');
+    }
+  };
+
+  const addNewModel = () => {
+    setIsAddingNew(true);
+    setEditingModel({
+      id: `model-${Date.now()}`,
+      name: `模型 ${models.length + 1}`,
+      provider: 'minimax',
+      model: 'MiniMax-M2.7-highspeed',
+      apiKey: '',
+      baseUrl: 'https://api.minimax.chat/v1',
+      appId: '',
+      temperature: 0.7,
+      maxTokens: 4096,
+    });
+  };
+
+  const startEdit = (model: ModelConfig) => {
+    setIsAddingNew(false);
+    setEditingModel({ ...model, apiKey: '' }); // 不显示现有 key
+  };
+
+  const cancelEdit = () => {
+    setEditingModel(null);
+    setIsAddingNew(false);
   };
 
   return (
     <div className="h-[calc(100vh-3.5rem)] overflow-y-auto p-4 pb-20 md:pb-4 max-w-2xl mx-auto" style={{ scrollbarWidth: 'thin', scrollbarColor: '#e85d04 #f9f7f4' }}>
       <h2 className="text-xl font-bold text-txt-primary mb-6">设置</h2>
 
-      {/* API 配置 */}
+      {/* 模型配置列表 */}
       <div className="card-warm p-5 mb-4">
         <h3 className="font-semibold text-txt-primary mb-4 flex items-center gap-2">
           <span className="w-8 h-8 rounded-lg bg-accent-orange text-white flex items-center justify-center text-sm">🔑</span>
-          API 配置
+          大模型配置
         </h3>
 
-        <div className="mb-4">
-          <label className="label-warm">模型提供商</label>
-          <select
-            value={apiConfig.provider}
-            onChange={e => handleProviderChange(e.target.value)}
-            className="input-warm"
-          >
-            <option value="openai">OpenAI (GPT 系列)</option>
-            <option value="anthropic">Anthropic (Claude)</option>
-            <option value="minimax">MiniMax</option>
-            <option value="deepseek">DeepSeek</option>
-            <option value="siliconflow">硅基流动</option>
-            <option value="longcat">Longcat</option>
-            <option value="ollama">Ollama (本地)</option>
-            <option value="custom">🔧 自定义（手动填写地址）</option>
-          </select>
+        {/* 已有模型列表 */}
+        <div className="space-y-3 mb-4">
+          {models.map(m => (
+            <div key={m.id} className="flex items-center justify-between p-3 bg-warm-50 rounded-xl border border-warm-200">
+              <div className="flex-1">
+                <div className="font-medium text-txt-primary">{m.name || '未命名'}</div>
+                <div className="text-sm text-txt-muted">{m.provider} / {m.model}</div>
+              </div>
+              <div className="flex gap-2">
+                <button
+                  onClick={() => startEdit(m)}
+                  className="px-3 py-1.5 rounded-lg bg-warm-100 text-txt-secondary hover:bg-warm-200 text-sm font-medium transition-colors"
+                >
+                  编辑
+                </button>
+                <button
+                  onClick={() => deleteModel(m.id)}
+                  className="px-3 py-1.5 rounded-lg bg-red-50 text-red-500 hover:bg-red-100 text-sm font-medium transition-colors"
+                >
+                  删除
+                </button>
+              </div>
+            </div>
+          ))}
         </div>
 
-        <div className="mb-4">
-          <label className="label-warm">模型</label>
-          <input
-            type="text"
-            value={apiConfig.model}
-            onChange={e => setApiConfig({ ...apiConfig, model: e.target.value })}
-            placeholder="gpt-4o / claude-sonnet-4-20250514 / deepseek-chat"
-            className="input-warm"
-          />
-        </div>
+        {/* 添加新模型按钮 */}
+        <button
+          onClick={addNewModel}
+          className="w-full py-3 border-2 border-dashed border-warm-300 rounded-xl text-txt-muted hover:border-accent-orange hover:text-accent-orange transition-colors flex items-center justify-center gap-2"
+        >
+          <span className="text-xl">+</span> 添加新模型配置
+        </button>
 
-        <div className="mb-4">
-          <label className="label-warm">API 地址（Provider 决定则自动填入）</label>
-          <input
-            type="text"
-            value={apiConfig.baseUrl}
-            onChange={e => {
-              setApiConfig({ ...apiConfig, baseUrl: e.target.value });
-              // 切到 custom provider
-              if (apiConfig.provider !== 'custom') {
-                setApiConfig(prev => ({ ...prev, provider: 'custom', baseUrl: e.target.value }));
-              }
-            }}
-            placeholder="https://api.openai.com/v1"
-            className="input-warm"
-          />
-        </div>
+        {/* 编辑/新增表单 */}
+        {editingModel && (
+          <div className="mt-4 p-4 bg-warm-50 rounded-xl border border-warm-200">
+            <h4 className="font-semibold text-txt-primary mb-3">{isAddingNew ? '新增模型' : '编辑模型'}</h4>
+            
+            <div className="space-y-3">
+              <div>
+                <label className="label-warm">显示名称</label>
+                <input
+                  type="text"
+                  value={editingModel.name}
+                  onChange={e => setEditingModel({ ...editingModel, name: e.target.value })}
+                  placeholder="如：MiniMax-1"
+                  className="input-warm"
+                />
+              </div>
 
-        <div className="mb-4">
-          <label className="label-warm">API Key</label>
-          <input
-            type="password"
-            value={apiConfig.apiKey}
-            onChange={e => setApiConfig({ ...apiConfig, apiKey: e.target.value })}
-            placeholder="sk-xxxx / 填入你的 API 密钥"
-            className="input-warm"
-          />
-        </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="label-warm">提供商</label>
+                  <select
+                    value={editingModel.provider}
+                    onChange={e => {
+                      const defaults = PROVIDER_DEFAULTS[e.target.value] || { baseUrl: '', model: '' };
+                      setEditingModel({
+                        ...editingModel,
+                        provider: e.target.value,
+                        baseUrl: defaults.baseUrl,
+                        model: defaults.model,
+                      });
+                    }}
+                    className="input-warm"
+                  >
+                    <option value="openai">OpenAI (GPT 系列)</option>
+                    <option value="anthropic">Anthropic (Claude)</option>
+                    <option value="minimax">MiniMax</option>
+                    <option value="deepseek">DeepSeek</option>
+                    <option value="siliconflow">硅基流动</option>
+                    <option value="longcat">Longcat</option>
+                    <option value="ollama">Ollama (本地)</option>
+                    <option value="custom">🔧 自定义（手动填写地址）</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="label-warm">模型</label>
+                  <input
+                    type="text"
+                    value={editingModel.model}
+                    onChange={e => setEditingModel({ ...editingModel, model: e.target.value })}
+                    placeholder="gpt-4o / claude-sonnet-4..."
+                    className="input-warm"
+                  />
+                </div>
+              </div>
 
-        {apiConfig.provider === 'minimax' && (
-          <div className="mb-4">
-            <label className="label-warm">Group ID（MiniMax 专用）</label>
-            <input
-              type="text"
-              value={apiConfig.appId}
-              onChange={e => setApiConfig({ ...apiConfig, appId: e.target.value })}
-              placeholder="MiniMax GroupId"
-              className="input-warm"
-            />
+              <div>
+                <label className="label-warm">API 地址</label>
+                <input
+                  type="text"
+                  value={editingModel.baseUrl}
+                  onChange={e => setEditingModel({ ...editingModel, baseUrl: e.target.value })}
+                  placeholder="https://api.openai.com/v1"
+                  className="input-warm"
+                />
+              </div>
+
+              <div>
+                <label className="label-warm">API Key {isAddingNew ? '' : '（不修改请留空）'}</label>
+                <input
+                  type="password"
+                  value={editingModel.apiKey}
+                  onChange={e => setEditingModel({ ...editingModel, apiKey: e.target.value })}
+                  placeholder={isAddingNew ? "sk-xxxx" : "留空则保持原配置"}
+                  className="input-warm"
+                />
+              </div>
+
+              {editingModel.provider === 'minimax' && (
+                <div>
+                  <label className="label-warm">Group ID（MiniMax 专用）</label>
+                  <input
+                    type="text"
+                    value={editingModel.appId}
+                    onChange={e => setEditingModel({ ...editingModel, appId: e.target.value })}
+                    placeholder="MiniMax GroupId"
+                    className="input-warm"
+                  />
+                </div>
+              )}
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="label-warm">Temperature: {editingModel.temperature}</label>
+                  <input
+                    type="range"
+                    min="0"
+                    max="2"
+                    step="0.1"
+                    value={editingModel.temperature}
+                    onChange={e => setEditingModel({ ...editingModel, temperature: parseFloat(e.target.value) })}
+                    className="w-full accent-primary"
+                  />
+                </div>
+                <div>
+                  <label className="label-warm">Max Tokens</label>
+                  <input
+                    type="number"
+                    value={editingModel.maxTokens}
+                    onChange={e => setEditingModel({ ...editingModel, maxTokens: parseInt(e.target.value) })}
+                    className="input-warm"
+                    min={1}
+                    max={128000}
+                  />
+                </div>
+              </div>
+
+              <div className="flex gap-3 pt-2">
+                <button
+                  onClick={cancelEdit}
+                  className="flex-1 py-2 rounded-xl bg-warm-100 text-txt-secondary hover:bg-warm-200 font-medium transition-colors"
+                >
+                  取消
+                </button>
+                <button
+                  onClick={() => saveModel(editingModel)}
+                  className="flex-1 py-2 rounded-xl bg-accent-orange text-white hover:bg-orange-600 font-medium transition-colors"
+                >
+                  保存
+                </button>
+              </div>
+            </div>
           </div>
         )}
-
-        <div className="mb-5">
-          <label className="label-warm">系统提示词（可选）</label>
-          <textarea
-            value={apiConfig.systemPrompt}
-            onChange={e => setApiConfig({ ...apiConfig, systemPrompt: e.target.value })}
-            placeholder="默认的系统提示词..."
-            className="input-warm min-h-[80px] resize-none"
-          />
-        </div>
-
-        <div className="flex gap-3">
-          <button onClick={saveConfig} className="btn-accent flex-1">
-            💾 保存配置
-          </button>
-          <button onClick={testConnection} className="btn-secondary flex-1">
-            🧪 测试连接
-          </button>
-        </div>
       </div>
 
       {/* 关于 */}
@@ -225,11 +318,11 @@ export const Settings: React.FC = () => {
         <div className="space-y-2 text-sm mb-4">
           <div className="flex justify-between">
             <span className="text-txt-muted">版本</span>
-            <span className="text-txt-primary font-medium">v2.0.0</span>
+            <span className="text-txt-primary font-medium">v2.1.0</span>
           </div>
           <div className="flex justify-between">
             <span className="text-txt-muted">构建日期</span>
-            <span className="text-txt-primary">2026-04-29</span>
+            <span className="text-txt-primary">2026-05-18</span>
           </div>
           <div className="flex justify-between">
             <span className="text-txt-muted">后端状态</span>
@@ -240,18 +333,14 @@ export const Settings: React.FC = () => {
         <div className="divider-warm my-4" />
 
         <p className="text-sm text-txt-muted">
-          Agent 协作平台 v2.0.0 - 支持多 Agent 群聊协作，每个 Agent 拥有独立记忆和身份系统，支持对话历史摘要注入，防止重名，提供 Token 统计、任务监控、对话置顶等企业级功能。
+          Agent 协作平台 v2.1.0 - 支持多模型配置，每个 Agent 可选择使用哪个模型。
         </p>
 
-        {/* 最近更新 */}
         <div className="mt-4 pt-4 border-t border-warm-200">
           <h4 className="text-sm font-semibold text-txt-primary mb-2">最近更新</h4>
           <ul className="text-xs text-txt-muted space-y-1.5">
+            <li>• <span className="text-accent-orange">2026-05-18</span> 支持多模型配置管理</li>
             <li>• <span className="text-accent-orange">2026-04-29</span> 支持 MiniMax / DeepSeek / 硅基流动 / 自定义 Provider</li>
-            <li>• <span className="text-accent-orange">2026-04-29</span> 全局 API 配置持久化到后端，重启不丢失</li>
-            <li>• <span className="text-accent-orange">2026-04-29</span> Agent 记忆与身份持久化系统</li>
-            <li>• <span className="text-accent-orange">2026-04-29</span> 新增 Token 统计显示（↑↓≈）</li>
-            <li>• <span className="text-accent-orange">2026-04-29</span> 新增对话会话置顶功能</li>
             <li>• <span className="text-txt-muted">2026-04-24</span> 初始版本发布</li>
           </ul>
         </div>

@@ -9,16 +9,12 @@ interface AgentConfigModalProps {
   onDelete?: (id: string) => void;
 }
 
-const defaultProviders = [
-  { value: 'openai', label: 'OpenAI', defaultModel: 'gpt-4o' },
-  { value: 'anthropic', label: 'Anthropic', defaultModel: 'claude-sonnet-4-20250514' },
-  { value: 'minimax', label: 'MiniMax', defaultModel: 'MiniMax-M2.7-highspeed' },
-  { value: 'deepseek', label: 'DeepSeek', defaultModel: 'deepseek-chat' },
-  { value: 'siliconflow', label: '硅基流动', defaultModel: 'Qwen/Qwen2.5-7B-Instruct' },
-  { value: 'longcat', label: 'LongCat', defaultModel: 'LongCat-Flash-Thinking-2601' },
-  { value: 'ollama', label: 'Ollama (本地)', defaultModel: 'llama3' },
-  { value: 'custom', label: '🔧 自定义', defaultModel: '' },
-];
+interface ModelOption {
+  id: string;
+  name: string;
+  provider: string;
+  model: string;
+}
 
 // ACP Agent 实际能力 - 与系统工具对应
 const defaultCapabilities = [
@@ -102,10 +98,28 @@ export const AgentConfigModal: React.FC<AgentConfigModalProps> = ({
   });
 
   const [showApiKey, setShowApiKey] = useState(false);
+  const [availableModels, setAvailableModels] = useState<ModelOption[]>([]);
+  const [selectedModelId, setSelectedModelId] = useState<string>('');
 
+  // 加载可用模型列表
+  useEffect(() => {
+    fetch('/api/models')
+      .then(r => r.json())
+      .then(data => {
+        if (data.models) {
+          setAvailableModels(data.models);
+        }
+      })
+      .catch(() => {});
+  }, []);
+
+  // 初始化表单
   useEffect(() => {
     if (agent) {
       setFormData(agent);
+      // 如果 agent 已配置了模型，尝试匹配
+      const matched = agent.model ? data.models?.find((m: ModelOption) => m.model === agent.model) : null;
+      setSelectedModelId(matched?.id || '');
     } else {
       setFormData({
         id: `agent-${Date.now()}`,
@@ -122,8 +136,23 @@ export const AgentConfigModal: React.FC<AgentConfigModalProps> = ({
         temperature: 0.7,
         maxTokens: 4096,
       });
+      setSelectedModelId('');
     }
   }, [agent, isOpen]);
+
+  // 选择模型
+  const handleModelSelect = (modelId: string) => {
+    setSelectedModelId(modelId);
+    const model = availableModels.find(m => m.id === modelId);
+    if (model) {
+      setFormData(prev => ({
+        ...prev,
+        provider: model.provider,
+        model: model.model,
+        // 不覆盖 apiKey 和 baseUrl，让它使用 agent 自己的配置（如果需要的话）
+      }));
+    }
+  };
 
   if (!isOpen) return null;
 
@@ -145,15 +174,6 @@ export const AgentConfigModal: React.FC<AgentConfigModalProps> = ({
       capabilities: prev.capabilities.includes(cap)
         ? prev.capabilities.filter(c => c !== cap)
         : [...prev.capabilities, cap]
-    }));
-  };
-
-  const handleProviderChange = (provider: string) => {
-    const providerConfig = defaultProviders.find(p => p.value === provider);
-    setFormData(prev => ({
-      ...prev,
-      provider: provider as any,
-      model: providerConfig?.defaultModel || '',
     }));
   };
 
@@ -278,79 +298,46 @@ export const AgentConfigModal: React.FC<AgentConfigModalProps> = ({
               </div>
             </div>
 
-            {/* 模型配置 */}
+            {/* 模型选择 - 新设计 */}
             <div className="border-t border-warm-200 pt-4">
-              <h3 className="font-semibold text-txt-primary mb-3">模型配置</h3>
-
-              <div className="grid grid-cols-2 gap-3">
-                {/* 提供商 */}
-                <div>
-                  <label className="label-warm">提供商</label>
-                  <select
-                    value={formData.provider}
-                    onChange={e => handleProviderChange(e.target.value)}
-                    className="input-warm"
-                  >
-                    {defaultProviders.map(p => (
-                      <option key={p.value} value={p.value}>{p.label}</option>
-                    ))}
-                  </select>
+              <h3 className="font-semibold text-txt-primary mb-3">选择模型</h3>
+              
+              {availableModels.length === 0 ? (
+                <div className="text-sm text-txt-muted p-3 bg-warm-50 rounded-xl">
+                  暂无可用模型，请先在「设置」中添加模型配置
                 </div>
-
-                {/* 模型 */}
-                <div>
-                  <label className="label-warm">模型</label>
-                  <input
-                    type="text"
-                    value={formData.model}
-                    onChange={e => setFormData(prev => ({ ...prev, model: e.target.value }))}
-                    placeholder="模型名称"
-                    className="input-warm"
-                  />
+              ) : (
+                <div className="grid grid-cols-1 gap-2">
+                  {availableModels.map(m => (
+                    <button
+                      key={m.id}
+                      type="button"
+                      onClick={() => handleModelSelect(m.id)}
+                      className={`p-3 rounded-xl border-2 text-left transition-all ${
+                        selectedModelId === m.id
+                          ? 'border-accent-orange bg-orange-50'
+                          : 'border-warm-200 hover:border-warm-300 bg-white'
+                      }`}
+                    >
+                      <div className="font-medium text-txt-primary">{m.name}</div>
+                      <div className="text-xs text-txt-muted mt-0.5">
+                        {m.provider} / {m.model}
+                      </div>
+                    </button>
+                  ))}
                 </div>
-              </div>
+              )}
 
-              {/* API Key */}
-              <div className="mt-3">
-                <label className="label-warm">API Key</label>
-                <div className="relative">
-                  <input
-                    type={showApiKey ? 'text' : 'password'}
-                    value={formData.apiKey || ''}
-                    onChange={e => setFormData(prev => ({ ...prev, apiKey: e.target.value }))}
-                    placeholder="sk-..."
-                    className="input-warm pr-12"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setShowApiKey(!showApiKey)}
-                    className="absolute right-3 top-1/2 -translate-y-1/2 text-txt-muted hover:text-txt-secondary"
-                  >
-                    {showApiKey ? (
-                      <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13.875 18.825A10.05 10.05 0 0112 19c-4.478 0-8.268-2.943-9.543-7a9.97 9.97 0 011.563-3.029m5.858.908a3 3 0 114.243 4.243M9.878 9.878l4.242 4.242M9.88 9.88l-3.29-3.29m7.532 7.532l3.29 3.29M3 3l3.59 3.59m0 0A9.953 9.953 0 0112 5c4.478 0 8.268 2.943 9.543 7a10.025 10.025 0 01-4.132 5.411m0 0L21 21" />
-                      </svg>
-                    ) : (
-                      <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
-                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z" />
-                      </svg>
-                    )}
-                  </button>
+              {selectedModelId && (
+                <div className="mt-3 p-3 bg-green-50 rounded-xl border border-green-200">
+                  <div className="text-sm text-green-700">
+                    ✓ 已选择：<span className="font-medium">{availableModels.find(m => m.id === selectedModelId)?.name}</span>
+                  </div>
+                  <div className="text-xs text-green-600 mt-1">
+                    提供商: {formData.provider} | 模型: {formData.model}
+                  </div>
                 </div>
-              </div>
-
-              {/* Base URL */}
-              <div className="mt-3">
-                <label className="label-warm">Base URL (可选)</label>
-                <input
-                  type="text"
-                  value={formData.baseUrl || ''}
-                  onChange={e => setFormData(prev => ({ ...prev, baseUrl: e.target.value }))}
-                  placeholder="https://api.openai.com/v1"
-                  className="input-warm"
-                />
-              </div>
+              )}
             </div>
 
             {/* 生成参数 */}
@@ -425,7 +412,8 @@ export const AgentConfigModal: React.FC<AgentConfigModalProps> = ({
           </button>
           <button
             onClick={handleSubmit}
-            className="px-6 py-2.5 rounded-xl bg-accent-orange text-white font-medium hover:bg-orange-600 transition-colors"
+            disabled={!selectedModelId && availableModels.length > 0}
+            className="px-6 py-2.5 rounded-xl bg-accent-orange text-white font-medium hover:bg-orange-600 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
           >
             保存
           </button>

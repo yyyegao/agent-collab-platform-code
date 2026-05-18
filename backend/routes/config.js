@@ -1,5 +1,5 @@
 /**
- * 全局配置路由 - 持久化 API 配置
+ * 全局配置路由 - 持久化 API 配置（支持多模型）
  */
 const express = require('express');
 const router = express.Router();
@@ -8,15 +8,29 @@ const path = require('path');
 
 const CONFIG_FILE = path.join(__dirname, '../data/config.json');
 
-// 默认全局配置
-const DEFAULT_CONFIG = {
+// 单个模型配置
+const createModelConfig = (overrides = {}) => ({
+  id: `model-${Date.now()}-${Math.random().toString(36).substr(2, 9)}`,
+  name: '',           // 显示名称，如 "MiniMax-1"
   provider: 'minimax',
   model: '',
   apiKey: '',
   baseUrl: '',
-  appId: '',        // MiniMax GroupId
+  appId: '',
   temperature: 0.7,
   maxTokens: 4096,
+  ...overrides,
+});
+
+// 默认配置
+const DEFAULT_CONFIG = {
+  models: [createModelConfig({
+    id: 'default-model',
+    name: '默认模型',
+    provider: 'minimax',
+    model: 'MiniMax-M2.7-highspeed',
+    baseUrl: 'https://api.minimax.chat/v1',
+  })],
   updatedAt: null,
 };
 
@@ -26,7 +40,22 @@ const DEFAULT_CONFIG = {
 function readConfig() {
   if (fs.existsSync(CONFIG_FILE)) {
     try {
-      return JSON.parse(fs.readFileSync(CONFIG_FILE, 'utf-8'));
+      const data = JSON.parse(fs.readFileSync(CONFIG_FILE, 'utf-8'));
+      // 兼容旧格式
+      if (!data.models) {
+        data.models = [createModelConfig({
+          id: 'default-model',
+          name: '默认模型',
+          provider: data.provider || 'minimax',
+          model: data.model || 'MiniMax-M2.7-highspeed',
+          apiKey: data.apiKey || '',
+          baseUrl: data.baseUrl || 'https://api.minimax.chat/v1',
+          appId: data.appId || '',
+          temperature: data.temperature ?? 0.7,
+          maxTokens: data.maxTokens || 4096,
+        })];
+      }
+      return data;
     } catch (e) {
       return { ...DEFAULT_CONFIG };
     }
@@ -43,53 +72,82 @@ function writeConfig(config) {
   return data;
 }
 
-// GET /api/config - 获取全局配置
+// GET /api/config - 获取全局配置（返回所有模型）
 router.get('/', (req, res) => {
   const config = readConfig();
-  // 不返回 apiKey 明文（只返回是否配置了）
+  // 不返回 apiKey 明文
+  const safeModels = config.models.map(m => ({
+    ...m,
+    apiKey: m.apiKey ? '******' : '',
+  }));
   res.json({
-    provider: config.provider,
-    model: config.model,
-    hasApiKey: !!config.apiKey,
-    baseUrl: config.baseUrl,
-    appId: config.appId,
-    temperature: config.temperature,
-    maxTokens: config.maxTokens,
+    models: safeModels,
     updatedAt: config.updatedAt,
   });
 });
 
-// PUT /api/config - 更新全局配置
-router.put('/', (req, res) => {
-  const { provider, model, apiKey, baseUrl, appId, temperature, maxTokens } = req.body;
+// GET /api/models - 获取所有模型配置
+router.get('/models', (req, res) => {
+  const config = readConfig();
+  const safeModels = config.models.map(m => ({
+    ...m,
+    apiKey: m.apiKey ? '******' : '',
+  }));
+  res.json({ models: safeModels });
+});
 
-  if (!provider) {
-    return res.status(400).json({ error: 'provider is required' });
+// POST /api/models - 添加新模型
+router.post('/models', (req, res) => {
+  const config = readConfig();
+  const newModel = createModelConfig(req.body);
+  config.models.push(newModel);
+  const saved = writeConfig(config);
+  res.json({ ...newModel, apiKey: '' }); // 返回时不包含明文 key
+});
+
+// PUT /api/models/:id - 更新模型
+router.put('/models/:id', (req, res) => {
+  const config = readConfig();
+  const idx = config.models.findIndex(m => m.id === req.params.id);
+  if (idx === -1) {
+    return res.status(404).json({ error: 'Model not found' });
   }
-
-  const current = readConfig();
-  const updated = {
+  
+  const { name, provider, model, apiKey, baseUrl, appId, temperature, maxTokens } = req.body;
+  const current = config.models[idx];
+  
+  config.models[idx] = {
     ...current,
-    provider,
-    model: model || current.model,
+    name: name !== undefined ? name : current.name,
+    provider: provider !== undefined ? provider : current.provider,
+    model: model !== undefined ? model : current.model,
     apiKey: apiKey !== undefined ? apiKey : current.apiKey,
     baseUrl: baseUrl !== undefined ? baseUrl : current.baseUrl,
     appId: appId !== undefined ? appId : current.appId,
-    temperature: temperature ?? current.temperature,
-    maxTokens: maxTokens || current.maxTokens,
+    temperature: temperature !== undefined ? temperature : current.temperature,
+    maxTokens: maxTokens !== undefined ? maxTokens : current.maxTokens,
   };
+  
+  const saved = writeConfig(config);
+  res.json({ ...saved.models[idx], apiKey: saved.models[idx].apiKey ? '******' : '' });
+});
 
-  const saved = writeConfig(updated);
-  res.json({
-    provider: saved.provider,
-    model: saved.model,
-    hasApiKey: !!saved.apiKey,
-    baseUrl: saved.baseUrl,
-    appId: saved.appId,
-    temperature: saved.temperature,
-    maxTokens: saved.maxTokens,
-    updatedAt: saved.updatedAt,
-  });
+// DELETE /api/models/:id - 删除模型
+router.delete('/models/:id', (req, res) => {
+  const config = readConfig();
+  const idx = config.models.findIndex(m => m.id === req.params.id);
+  if (idx === -1) {
+    return res.status(404).json({ error: 'Model not found' });
+  }
+  
+  // 保护：至少保留一个模型
+  if (config.models.length <= 1) {
+    return res.status(400).json({ error: 'At least one model must remain' });
+  }
+  
+  const deleted = config.models.splice(idx, 1)[0];
+  writeConfig(config);
+  res.json({ message: 'Model deleted', model: deleted });
 });
 
 module.exports = router;
