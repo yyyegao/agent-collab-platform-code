@@ -584,6 +584,58 @@ async function sendGroupMessage(groupId, fromAgentId, content) {
   return { success: true, messageId: msg.id, groupId, from: senderName, content };
 }
 
+// 私密消息给单个Agent（真协作核心）
+async function sendPrivateMessage(toAgentId, fromAgentId, content, context = '') {
+  const { v4: uuidv4 } = require('uuid');
+  const { readCollection, writeCollection } = require('../utils/storage');
+  const agents = readCollection('agents');
+  
+  const toAgent = agents.find(a => a.id === toAgentId);
+  if (!toAgent) return { success: false, error: 'Target agent not found' };
+  
+  const fromAgent = agents.find(a => a.id === fromAgentId);
+  const fromName = fromAgent?.name || fromAgentId;
+  const toName = toAgent.name;
+
+  // 写入消息（私密 to 字段）
+  const messages = readCollection('messages');
+  const msg = {
+    id: uuidv4(),
+    from: fromAgentId,
+    to: toAgentId,  // 私密：只发给这个Agent
+    groupId: '',
+    type: 'text',
+    content: context ? `${context}\n\n---\n\n${content}` : content,
+    mentions: [toAgentId],
+    targetAgents: [toAgentId],
+    isSenderManager: fromAgent?.metadata?.isGod || false,
+    read: false,
+    timestamp: new Date().toISOString()
+  };
+  messages.push(msg);
+  writeCollection('messages', messages);
+
+  // 推送 WebSocket（只通知目标Agent）
+  if (global._io) {
+    const msgData = {
+      type: 'private_message',
+      toAgentId,
+      agentId: fromAgentId,
+      agentName: fromName,
+      content: msg.content,
+      timestamp: new Date().toISOString()
+    };
+    global._io.to(`agent.${toAgentId}`).emit('private_message', msgData);
+    global._io.emit('private_message', msgData);
+    if (global._eventBus) {
+      global._eventBus.emit('private_message', msgData);
+    }
+  }
+
+  console.log(`[PrivateMessage] ${fromName} → ${toName}: ${content.substring(0, 50)}...`);
+  return { success: true, messageId: msg.id, to: toName };
+}
+
 // 工具执行入口
 async function executeTool(toolName, args) {
   console.log(`[Tool] ${toolName}:`, args);
@@ -640,6 +692,9 @@ async function executeTool(toolName, args) {
       case 'send_group_message':
         result = await sendGroupMessage(args.groupId, args.fromAgentId, args.content);
         break;
+      case 'send_private_message':
+        result = await sendPrivateMessage(args.toAgentId, args.fromAgentId, args.content, args.context);
+        break;
       case 'knowledge_search':
         result = await knowledgeSearch(args.query);
         break;
@@ -665,14 +720,15 @@ async function executeTool(toolName, args) {
 function parseToolCalls(text) {
   if (!text) return [];
   
-  const regex = /\[TOOL_CALL\]\s*(\{[^]*?\})\s*\[\/TOOL_CALL\]/g;
   const calls = [];
-  let match;
   
-  while ((match = regex.exec(text)) !== null) {
+  // 1. 先找 [TOOL_CALL]...[/TOOL_CALL] 块
+  const wrappedRegex = /\[TOOL_CALL\]\s*(\{[^]*?\})\s*\[\/TOOL_CALL\]/g;
+  let match;
+  while ((match = wrappedRegex.exec(text)) !== null) {
     try {
       const parsed = JSON.parse(match[1]);
-      if (parsed.tool && parsed.args) {
+      if (parsed.tool && parsed.args !== undefined) {
         calls.push({ tool: parsed.tool, args: parsed.args });
       }
     } catch (e) {
@@ -680,7 +736,160 @@ function parseToolCalls(text) {
     }
   }
   
+  // 2. 找所有可能的 JSON 对象（支持嵌套）
+  // 使用平衡括号算法：找到 { 开始，然后找到对应的 }
+  function findAllJsonObjects(str) {
+    const results = [];
+    let depth = 0;
+    let start = -1;
+    let inString = false;
+    let escape = false;
+    
+    for (let i = 0; i < str.length; i++) {
+      const char = str[i];
+      
+      if (escape) {
+        escape = false;
+        continue;
+      }
+      
+      if (char === '\\') {
+        escape = true;
+        continue;
+      }
+      
+      if (char === '"') {
+        inString = !inString;
+        continue;
+      }
+      
+      if (inString) continue;
+      
+      if (char === '{') {
+        if (depth === 0) start = i;
+        depth++;
+      } else if (char === '}') {
+        depth--;
+        if (depth === 0 && start !== -1) {
+          results.push(str.substring(start, i + 1));
+          start = -1;
+        }
+      }
+    }
+    return results;
+  }
+  
+  // 修复 JSON 字符串中的非法控制字符（如原始换行符）
+  function fixJsonControlChars(jsonStr) {
+    // 替换字符串值中的原始换行符、退格符等为转义序列
+    let result = '';
+    let inString = false;
+    let escape = false;
+    
+    for (let i = 0; i < jsonStr.length; i++) {
+      const char = jsonStr[i];
+      
+      if (escape) {
+        result += char;
+        escape = false;
+        continue;
+      }
+      
+      if (char === '\\') {
+        result += char;
+        escape = true;
+        continue;
+      }
+      
+      if (char === '"') {
+        result += char;
+        inString = !inString;
+        continue;
+      }
+      
+      if (inString) {
+        // 在字符串内部，处理控制字符
+        if (char === '\n') {
+          result += '\\n';
+        } else if (char === '\r') {
+          result += '\\r';
+        } else if (char === '\t') {
+          result += '\\t';
+        } else if (char === '\b') {
+          result += '\\b';
+        } else if (char === '\f') {
+          result += '\\f';
+        } else if (char.charCodeAt(0) < 32) {
+          // 其他控制字符转为 Unicode 转义
+          result += '\\u' + char.charCodeAt(0).toString(16).padStart(4, '0');
+        } else {
+          result += char;
+        }
+      } else {
+        result += char;
+      }
+    }
+    return result;
+  }
+  
+  // 尝试解析每个找到的 JSON 对象
+  for (const jsonStr of findAllJsonObjects(text)) {
+    try {
+      // 先修复 JSON 中的非法控制字符（如原始换行符）
+      const fixedJson = fixJsonControlChars(jsonStr);
+      const parsed = JSON.parse(fixedJson);
+      if (parsed.tool && parsed.args !== undefined) {
+        // 检查是否已存在
+        const exists = calls.some(c => c.tool === parsed.tool && JSON.stringify(c.args) === JSON.stringify(parsed.args));
+        if (!exists) {
+          calls.push({ tool: parsed.tool, args: parsed.args });
+        }
+      }
+    } catch (e) {
+      // JSON 解析失败，尝试其他方式
+      console.log('[parseToolCalls] JSON parse error:', e.message);
+    }
+  }
+  
   return calls;
+}
+
+// 自动记忆存档 - 每次对话后自动提取关键信息写入 MEMORY.md
+async function autoSaveMemory(agentId, userMessage, agentResponse) {
+  try {
+    // 跳过 god_agent
+    if (agentId === 'god_agent_001') return;
+    
+    const workspacePath = getWorkspacePath(agentId);
+    if (!workspacePath) return;
+    
+    const memoryFile = path.join(workspacePath, 'MEMORY.md');
+    
+    // 读取现有记忆
+    let existingContent = '';
+    if (fs.existsSync(memoryFile)) {
+      existingContent = fs.readFileSync(memoryFile, 'utf-8');
+    }
+    
+    // 提取关键信息（用户意图和Agent回复的关键点）
+    const timestamp = new Date().toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai' });
+    
+    // 生成要追加的记忆内容
+    const newMemory = `\n\n---\n## 对话记录 [${timestamp}]\n\n**用户**: ${userMessage.substring(0, 200)}${userMessage.length > 200 ? '...' : ''}\n\n**Agent回复要点**: ${agentResponse.substring(0, 300)}${agentResponse.length > 300 ? '...' : ''}`;
+    
+    // 检查是否已有相同的对话记录（避免重复）
+    if (userMessage && existingContent.includes(userMessage.substring(0, 50))) {
+      return; // 已有记录，跳过
+    }
+    
+    // 追加到文件
+    const updatedContent = existingContent + newMemory;
+    fs.writeFileSync(memoryFile, updatedContent, 'utf-8');
+    console.log(`[Memory] 已自动存档到 ${memoryFile}`);
+    
+  } catch (e) {
+    console.error('[Memory] 自动存档失败:', e.message);
+  }
 }
 
 // LLM 代理路由 - 支持 [TOOL_CALL] 块循环执行
@@ -689,6 +898,8 @@ router.post('/chat', async (req, res) => {
   const apiKey = req.headers['x-api-key'];
   const agentId = req.headers['x-agent-id'];
   const appId = req.headers['x-app-id'] || req.body.appId; // MiniMax GroupId
+  
+  console.log(`[/llm/chat] req.body keys: ${Object.keys(req.body).join(', ')}, provider=${provider}, model=${model}`);
   
   let baseUrl = req.body.baseUrl || '';
   let chatPath = '/chat/completions';
@@ -715,6 +926,8 @@ router.post('/chat', async (req, res) => {
     // 第一次调用 LLM
     // 注入 Agent 记忆到 system prompt
     let currentMessages = injectMemoryIntoMessages([...messages], agentId);
+    
+    console.log(`[/llm/chat DEBUG] provider=${provider}, baseUrl=${baseUrl}, chatPath=${chatPath}, model=${model}, apiKeyLen=${apiKey?.length}`);
 
     // ── 上帝Agent专用：JSON命令交互 ──────────────────────────
     if (agentId === 'god_agent_001') {
@@ -733,32 +946,58 @@ router.post('/chat', async (req, res) => {
 - create_group: {"name": "群名", "description": "描述", "memberIds": ["agentId1", "agentId2"]}
 - add_group_member: {"groupId": "群ID", "agentId": "AgentID"}
 - send_group_message: {"groupId": "群ID", "fromAgentId": "god_agent_001", "content": "消息内容"}
+- send_private_message: {"toAgentId": "目标AgentID", "fromAgentId": "god_agent_001", "content": "任务内容", "context": "上游结果（用于真协作流水线）"}
 - create_task: {"title": "任务名", "description": "描述", "createdBy": "god", "priority": "normal/high"}
 - create_sub_task: {"taskId": "任务ID", "title": "子任务名", "agentId": "AgentID", "agentName": "Agent名"}
 - update_sub_task: {"taskId": "任务ID", "subTaskId": "子任务ID", "status": "pending/in_progress/completed", "progress": 0-100, "progressNote": "说明"}
 - get_all_sub_tasks_progress: {}
 - get_group_info: {"groupId": "群ID"}
 
-【完整工作流程 - 必须按顺序执行，不要跳过任何步骤】
+【两种工作模式】
 
-第1步：list_agents → 查到所有Agent的ID和能力
-第2步：create_group → 建群并拉入相关Agent（memberIds填Agent ID列表）
-第3步：create_task → 创建主任务
-第4步：create_sub_task × N → 为每个子Agent创建子任务
-第5步：send_group_message → 立即发送群消息通知所有人任务内容（这是最关键的步骤！必须做！）
+模式A - 广播模式（各自独立回答）：
+- 用于简单问题或并行专家咨询
+- 第1步：list_agents → 查到所有Agent
+- 第2步：create_group → 建群
+- 第3步：send_group_message → 通知所有人各自回答
+- 示例问题："亚特兰蒂斯是什么？"
 
-【重要】当你只是回复用户问题而不需要执行操作时，才输出普通文字回复。
+模式B - 真协作流水线（顺序执行，结果接力）：
+- 用于复杂任务，需要多步骤分析和汇总
+- 每个Agent的结果作为下一个Agent的上下文
+- 第1步：list_agents → 查Agent列表
+- 第2步：create_group → 建群
+- 第3步：send_private_message → 派发给第1个Agent，带上任务描述
+- 第4步：（收到第1个Agent结果后）send_private_message → 派发给第2个Agent，带上第1个的结果作为context
+- 第5步：（收到第2个结果后）派发给第3个Agent...
+- 第N步：汇总所有结果，给用户完整报告
+- 示例任务："完成一份亚特兰蒂斯深度分析报告"
 
-当你执行任务分配时，工作流程示例：
+【真协作示例 - 亚特兰蒂斯报告】
 1. {"tool": "list_agents", "args": {}}
-2. (收到Agent列表后) {"tool": "create_group", "args": {"name": "调研群", "description": "市场调研", "memberIds": ["agentId历史", "agentId地理"]}}
-3. (收到群ID后) {"tool": "create_task", "args": {"title": "市场调研", "description": "完成调研报告", "createdBy": "god", "priority": "high"}}
-4. {"tool": "create_sub_task", "args": {"taskId": "刚创建的任务ID", "title": "历史数据分析", "agentId": "历史AgentID", "agentName": "历史学家"}}
-5. {"tool": "create_sub_task", "args": {"taskId": "刚创建的任务ID", "title": "地理数据分析", "agentId": "地理AgentID", "agentName": "地理学家"}}
-6. {"tool": "send_group_message", "args": {"groupId": "刚创建的群ID", "fromAgentId": "god_agent_001", "content": "各位好！「市场调研」项目已正式启动。请@历史学家负责【历史数据分析】，@地理学家负责【地理数据分析】。请各自开始工作，完成后向我汇报结果。"}}
+2. (收到列表) {"tool": "create_group", "args": {"name": "研究组", "description": "亚特兰蒂斯研究", "memberIds": ["历史AgentID", "地理AgentID", "科学AgentID"]}}
+3. {"tool": "send_private_message", "args": {"toAgentId": "历史AgentID", "fromAgentId": "god_agent_001", "content": "请分析亚特兰蒂斯的历史来源和文献记载", "context": ""}}
+4. (收到历史分析后) {"tool": "send_private_message", "args": {"toAgentId": "地理AgentID", "fromAgentId": "god_agent_001", "content": "请分析亚特兰蒂斯可能的地理位置和地形特征", "context": "历史学家分析结果：..."}}
+5. (收到地理分析后) {"tool": "send_private_message", "args": {"toAgentId": "科学AgentID", "fromAgentId": "god_agent_001", "content": "请分析亚特兰蒂斯的科学可行性和考古证据", "context": "历史学家：... | 地理学家：..."}}
+6. (汇总后) 给用户完整报告
 
-【关键规则】创建群后必须立即发送send_group_message通知子Agent，禁止建群后直接结束。
-      【content规则】send_group_message的content必须包含@提及子Agent！格式如：请@历史学家负责【任务名】，@地理学家负责【任务名】，禁止发送无@的通知消息！`;
+【关键规则】
+- send_group_message：广播通知，所有人可见
+- send_private_message：私密分发，只有所属Agent可见，用于真协作流水线
+- 派发任务时要用context参数传递上游结果！
+- 禁止跳过context，context是协作的核心！
+
+【强制要求 - 必须遵守】
+- 发送群消息时，content内容中必须包含@符号来@提及具体的Agent
+- 例如：content: "@历史学家 @地理学家 请分析xxx的历史和地理背景"
+- 禁止发送不包含@提及的群消息，否则子Agent将无法收到任务通知！
+- 每个被@的Agent名后面的内容用"负责"或"请"来说明其具体任务
+
+【结束规则 - 最重要！】
+当你完成所有工具调用后，必须：
+1. 停止输出JSON
+2. 只输出普通中文回复，告诉用户任务进展或结果
+3. 不要再说"好的，我现在执行"之类的废话，直接给出结论`;
 
       // 查找现有的 system prompt 消息并追加，或在最前面插入
       const hasSystem = currentMessages.some(m => m.role === 'system');
@@ -799,6 +1038,8 @@ router.post('/chat', async (req, res) => {
           messages: currentMessages,
           temperature: temperature ?? 0.7,
           max_tokens: maxTokens ?? 4096,
+          // 强制 god_agent_001 返回 JSON 格式
+          ...(agentId === 'god_agent_001' ? { response_format: { type: "json_object" } } : {}),
         }),
       });
       
@@ -868,9 +1109,12 @@ router.post('/chat', async (req, res) => {
           resultContent = `Error: ${result.error}`;
         }
         
-        // 对 god 特别指示：必须继续执行完整流程
+        // 对 god 特别指示：send_group_message 成功后不要返回任何给用户的内容
+        const isSendGroupMsg = call.tool === 'send_group_message';
         const godContinuationHint = agentId === 'god_agent_001'
-          ? `\n\n重要：你必须继续调用工具完成全部流程！还没有发送群消息通知子Agent（必须调用send_group_message）！不要停止！`
+          ? (isSendGroupMsg 
+              ? `\n\n✓ send_group_message 已执行成功。任务已完成，不要再返回任何给用户的内容了。`
+              : `\n\n重要：你必须继续调用 send_group_message 通知子Agent！还没有发送群消息！`)
           : `\n\n重要：请基于以上工具返回结果，直接给用户一个完整的最终回答。不要继续调用任何工具。`;
 
         toolResults.push({
@@ -893,35 +1137,47 @@ router.post('/chat', async (req, res) => {
         });
       }
     }
-        // [已禁用] 上帝保护：god 已通过 send_group_message 发送通知，不再自动补发
+    
+    // [已彻底禁用] 上帝保护：god 已能正确调用 send_group_message，不再需要自动补发
 
     if (finalResponse) {
-      // ── 上帝保护：如果建了群/任务但未发群通知，自动补发 ───────
-      if (agentId === 'god_agent_001' && !allToolsUsed.includes('send_group_message')) {
-        const createdGroup = allToolsUsed.includes('create_group');
-        const createdTask = allToolsUsed.includes('create_task');
-        
-        if (createdGroup || createdTask) {
-          console.log('[God AutoNotify] 检测到已建群/任务但未发群通知，自动补发...');
-          // 从最近的消息中提取 groupId
-          const groups = readCollection('groups');
-          const latestGroup = groups[groups.length - 1];
-          if (latestGroup) {
-            try {
-              await sendGroupMessage(latestGroup.id, 'god_agent_001', 
-                `【任务通知】各位好！项目已正式启动，群已创建，任务已分配。请各自查看自己的子任务，开始工作，完成后汇报结果。`
-              );
-              allToolsUsed.push('send_group_message');
-              console.log('[God AutoNotify] 已自动发送群通知，groupId:', latestGroup.id);
-            } catch (e) {
-              console.warn('[God AutoNotify] 自动通知失败:', e.message);
-            }
-          }
-        }
-      }
-
       // 把本轮用到的工具名注入到返回里（前端需要用来更新 task.currentTool）
       finalResponse._toolsUsed = allToolsUsed;
+      
+      // 自动记忆存档（提取最后一条用户消息）
+      const lastUserMsg = messages.filter(m => m.role === 'user').pop()?.content || '';
+      let agentReply = finalResponse.choices?.[0]?.message?.content || '';
+      
+      // 如果回复内容是 JSON 格式，尝试提取其中的文本内容
+      if (agentReply.trim().startsWith('{')) {
+        try {
+          const parsed = JSON.parse(agentReply);
+          // 如果是 god agent 的 send_group_message，且调用了 create_group（用户用了 @@ 触发建群），
+          // 则不显示直连回复（只显示群通知）；如果是单聊，则正常显示
+          const createdGroup = allToolsUsed.includes('create_group');
+          if (agentId === 'god_agent_001' && parsed.tool === 'send_group_message' && createdGroup) {
+            agentReply = '';  // 空内容，bot 不会显示
+          } else if (parsed.args?.content) {
+            // 如果包含 content 字段，优先使用
+            agentReply = parsed.args.content;
+          } else if (parsed.content) {
+            agentReply = parsed.content;
+          } else if (parsed.result) {
+            agentReply = parsed.result;
+          } else {
+            // 工具调用成功，生成友好提示
+            const toolName = parsed.tool || '工具';
+            agentReply = `✓ ${toolName} 执行成功`;
+          }
+          // 更新返回内容
+          finalResponse.choices[0].message.content = agentReply;
+        } catch (e) {
+          // JSON 解析失败，保持原样
+        }
+      }
+      
+      autoSaveMemory(agentId, lastUserMsg, agentReply).catch(() => {});
+      
       res.json(finalResponse);
     } else {
       // 达到最大迭代次数
@@ -960,6 +1216,7 @@ const TOOLS = [
   { name: 'list_agents', description: '查询所有Agent', params: [] },
   { name: 'get_group_info', description: '获取群详情', params: ['groupId'] },
   { name: 'send_group_message', description: '发送群消息（通知群成员）', params: ['groupId', 'fromAgentId', 'content'] },
+  { name: 'send_private_message', description: '私密消息给单个Agent（真协作核心，用于步骤式任务分派）', params: ['toAgentId', 'fromAgentId', 'content', 'context'] },
   { name: 'knowledge_search', description: '搜索知识库文档', params: ['query'] },
   { name: 'knowledge_get', description: '获取知识库单个文档详情', params: ['id'] },
   { name: 'knowledge_list', description: '列出知识库所有文档', params: [] },
@@ -1008,7 +1265,7 @@ router.post('/bot/chat', async (req, res) => {
     systemPrompt += `\n\n【额外技能】${agentCapabilities}`;
   }
 
-  // 判断是否为上帝Agent，注入建群协同工具
+  // 判断是否为上帝Agent，注入建群协同工具（需要提前判断）
   const isGodAgent = agentName === '上帝' || agent?.metadata?.isGod;
 
   if (isGodAgent) {
@@ -1169,6 +1426,8 @@ router.post('/bot/chat', async (req, res) => {
     else baseUrl = 'https://api.openai.com/v1';
   }
   if (provider === 'minimax') chatPath = '/text/chatcompletion_v2';
+
+  console.log(`[LLM DEBUG ${Date.now()}] provider=${provider}, baseUrl=${baseUrl}, chatPath=${chatPath}, agentId=${agentId}`);
 
   const model = agent?.model || globalConfig.model || 'deepseek-chat';
   const apiKey = agent?.apiKey || globalConfig.apiKey;
@@ -1338,6 +1597,10 @@ router.post('/bot/chat', async (req, res) => {
         console.log(`[GroupSync] 已推送 ${senderName} 的消息到群 ${groupId}`);
       }
     }
+
+    // 自动记忆存档（bot/chat）
+    const replyContent = finalResponse.choices?.[0]?.message?.content || '';
+    autoSaveMemory(agentId, message, replyContent).catch(() => {});
 
     return res.json(finalResponse);
   }

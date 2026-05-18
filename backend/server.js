@@ -282,7 +282,7 @@ async function triggerSubAgentWork(groupId, subAgentId, taskContent) {
           messagesData.push(agentMsg);
           fs.writeFileSync(messagesPath, JSON.stringify(messagesData, null, 2));
 
-          // 推 WebSocket（同时发到群房间和全局 agent_reply 通道）
+          // 推 WebSocket（发到群房间和全局 group_message 通道）
           if (global._io) {
             global._io.to(`group.${groupId}`).emit('group_message', {
               type: 'group_message',
@@ -293,8 +293,8 @@ async function triggerSubAgentWork(groupId, subAgentId, taskContent) {
               timestamp: new Date().toISOString()
             });
             // 全局广播供 bot-service 监听（跨房间推送）
-            global._io.emit('agent_reply', {
-              type: 'agent_reply',
+            global._io.emit('group_message', {
+              type: 'group_message',
               groupId,
               agentId: subAgentId,
               agentName: agent.name,

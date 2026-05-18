@@ -22,6 +22,21 @@ const MattermostClient = require('./mattermost');
 const acp = require('./acp-client');
 const sessionMgr = require('./session-manager');
 
+// ── 消息去重缓存 ──────────────────────────────────────────────
+const recentMessages = new Set(); // 存储最近处理过的消息内容hash
+const DEDUP_TTL = 5000; // 5秒
+
+function isDuplicateMessage(agentId, content, timestamp) {
+  // 用消息内容hash作为去重key
+  const key = `${agentId}:${content.substring(0, 100)}`; // 前100字符足够区分
+  if (recentMessages.has(key)) {
+    return true;
+  }
+  recentMessages.add(key);
+  setTimeout(() => recentMessages.delete(key), DEDUP_TTL);
+  return false;
+}
+
 // ── 配置 ─────────────────────────────────────────────────────
 const MM_URL = process.env.MATTERMOST_URL || 'http://192.168.40.208';
 const MM_TOKEN = process.env.MATTERMOST_TOKEN || 'aznhgqjxc3f7zg4ehqasuodehc';
@@ -82,15 +97,24 @@ async function main() {
       console.log('[bot] ACP WebSocket disconnected');
     });
 
-    // 监听子Agent的回复，推送到用户 DM
-    socket.on('agent_reply', (data) => {
-      console.log('[bot] agent_reply received:', JSON.stringify(data).substring(0, 100));
-      if (!data || data.agentId === GOD_AGENT_ID) return;
+    // 只监听群消息事件（god agent 发送的通知）- 单聊回复不需要显示
+    socket.on('group_message', (data) => {
+      if (!data) return;
       const { groupId, agentId, agentName = '未知Agent', content = '' } = data;
       if (!content.trim()) return;
 
+      // 基于内容去重（不用timestamp，因为全局和群房间都可能触发）
+      const dedupKey = `${groupId}:${agentId}:${content}`;
+      if (isDuplicateMessage(agentId, content, '')) {
+        console.log('[bot] Duplicate group_message skipped');
+        return;
+      }
+      // 标记已处理（用组合key）
+      recentMessages.add(dedupKey);
+      setTimeout(() => recentMessages.delete(dedupKey), 5000);
+
       const shortContent = content.length > 2800 ? content.substring(0, 2800) + '...(内容过长已截断)' : content;
-      const message = `🤖 **${agentName}** 在群中回复：\n\n${shortContent}`;
+      const message = `🤖 **${agentName}** 在群中通知：\n\n${shortContent}`;
 
       // 优先用 groupChannelMap 查找特定用户
       const mapping = groupChannelMap.get(groupId);
@@ -99,14 +123,13 @@ async function main() {
           console.error('[bot] postMessage error:', e.message);
         });
       } else {
-        // 没有特定映射时，用已有的 broadcastToGodSessions 广播
         broadcastToGodSessions(message);
       }
     });
 
     // 调试：监听所有事件
     socket.onAny((eventName, ...args) => {
-      if (eventName !== 'connect' && eventName !== 'disconnect') {
+      if (eventName !== 'connect' && eventName !== 'disconnect' && eventName !== 'group_message' && eventName !== 'agent_reply') {
         console.log('[bot] Socket.io event:', eventName, 'data:', JSON.stringify(args).substring(0, 100));
       }
     });

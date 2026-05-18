@@ -1,0 +1,17 @@
+[Unit]
+Description=Agent Collab Platform Backend
+After=network.target
+
+[Service]
+Type=simple
+WorkingDirectory=/home/gxd/.openclaw/workspace/agent-collab-platform/backend
+ExecStart=/usr/bin/node server.js
+Restart=always
+RestartSec=5
+StartLimitIntervalSec=60
+StartLimitBurst=5
+StandardOutput=append:/tmp/agent-backend.log
+StandardError=append:/tmp/agent-backend.log
+
+[Install]
+WantedBy=default.target
