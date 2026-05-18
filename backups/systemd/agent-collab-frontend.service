@@ -9,8 +9,7 @@ ExecStart=/usr/bin/npm run dev
 Restart=always
 RestartSec=5
 StartLimitIntervalSec=60
-StartLimitBurst=3
-WatchdogSec=60
+StartLimitBurst=5
 StandardOutput=append:/tmp/agent-frontend.log
 StandardError=append:/tmp/agent-frontend.log
 
