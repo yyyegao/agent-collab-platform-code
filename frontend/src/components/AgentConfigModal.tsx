@@ -118,7 +118,7 @@ export const AgentConfigModal: React.FC<AgentConfigModalProps> = ({
     if (agent) {
       setFormData(agent);
       // 如果 agent 已配置了模型，尝试匹配
-      const matched = agent.model ? data.models?.find((m: ModelOption) => m.model === agent.model) : null;
+      const matched = agent.model ? availableModels.find((m: ModelOption) => m.model === agent.model) : null;
       setSelectedModelId(matched?.id || '');
     } else {
       setFormData({
@@ -149,7 +149,9 @@ export const AgentConfigModal: React.FC<AgentConfigModalProps> = ({
         ...prev,
         provider: model.provider,
         model: model.model,
-        // 不覆盖 apiKey 和 baseUrl，让它使用 agent 自己的配置（如果需要的话）
+        apiKey: model.apiKey || prev.apiKey,
+        baseUrl: model.baseUrl || prev.baseUrl,
+        appId: model.appId || prev.appId,
       }));
     }
   };

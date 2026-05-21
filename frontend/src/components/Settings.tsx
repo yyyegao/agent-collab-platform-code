@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { useAppStore } from '../store';
 
 const PROVIDER_DEFAULTS: Record<string, { baseUrl: string; model: string }> = {
@@ -31,7 +31,17 @@ export const Settings: React.FC = () => {
 
   const [models, setModels] = useState<ModelConfig[]>([]);
   const [editingModel, setEditingModel] = useState<ModelConfig | null>(null);
+  const editingModelRef = useRef<ModelConfig | null>(null);
+  // Store apiKey that user typed, so we preserve it after PUT response
+  const pendingApiKeyRef = useRef<string | null>(null);
+  // Track if user actually typed a new apiKey (vs leaving it empty)
+  const apiKeyEditedRef = useRef(false);
+  // Track the current apiKey value directly from input (to avoid stale state closure)
+  const currentEditingApiKeyRef = useRef<string>('');
   const [isAddingNew, setIsAddingNew] = useState(false);
+
+  // sessionStorage key for persisting apiKeys
+  const SESSION_KEY = 'acp_model_apikeys';
 
   // 加载配置
   useEffect(() => {
@@ -39,11 +49,22 @@ export const Settings: React.FC = () => {
       .then(r => r.json())
       .then(data => {
         if (data.models) {
-          setModels(data.models);
+          // Restore apiKeys from sessionStorage (since backend returns masked values)
+          const savedKeys: Record<string, string> = JSON.parse(sessionStorage.getItem(SESSION_KEY) || '{}');
+          const modelsWithKeys = data.models.map((m: ModelConfig) => ({
+            ...m,
+            apiKey: savedKeys[m.id] || m.apiKey,
+          }));
+          setModels(modelsWithKeys);
         }
       })
       .catch(() => {});
   }, []);
+
+  // Keep editingModelRef in sync with editingModel
+  useEffect(() => {
+    editingModelRef.current = editingModel;
+  }, [editingModel]);
 
   const handleProviderChange = (provider: string, model?: any) => {
     const defaults = PROVIDER_DEFAULTS[provider] || { baseUrl: '', model: '' };
@@ -57,8 +78,11 @@ export const Settings: React.FC = () => {
 
   const saveModel = async (model: ModelConfig) => {
     try {
-      if (model.id.startsWith('model-')) {
+      const isNew = !models.some(m => m.id === model.id);
+      if (isNew) {
         // 新增
+        const newKey = model.apiKey || null;
+        pendingApiKeyRef.current = newKey;
         const res = await fetch('/api/models', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -66,19 +90,56 @@ export const Settings: React.FC = () => {
         });
         if (res.ok) {
           const saved = await res.json();
-          setModels(prev => [...prev, saved]);
+          // 后端返回的apiKey是masked，用newKey覆盖
+          if (newKey) {
+            const savedKeys: Record<string, string> = JSON.parse(sessionStorage.getItem(SESSION_KEY) || '{}');
+            savedKeys[saved.id] = newKey;
+            sessionStorage.setItem(SESSION_KEY, JSON.stringify(savedKeys));
+          }
+          setModels(prev => [...prev, { ...saved, apiKey: newKey || '' }]);
         }
       } else {
-        // 更新
-        const res = await fetch(`/api/models/${model.id}`, {
-          method: 'PUT',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(model),
-        });
-        if (res.ok) {
-          const saved = await res.json();
-          setModels(prev => prev.map(m => m.id === saved.id ? saved : m));
+        // 更新现有模型
+        const currentKey = currentEditingApiKeyRef.current;
+        const apiKeyEdited = apiKeyEditedRef.current;
+        if (apiKeyEdited && currentKey) {
+          // 用户输入了新key，发送
+          const modelToSave = { ...model, apiKey: currentKey };
+          const res = await fetch(`/api/models/${model.id}`, {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(modelToSave),
+          });
+          if (res.ok) {
+            const saved = await res.json();
+            // 保存到 sessionStorage
+            const savedKeys: Record<string, string> = JSON.parse(sessionStorage.getItem(SESSION_KEY) || '{}');
+            savedKeys[saved.id] = currentKey;
+            sessionStorage.setItem(SESSION_KEY, JSON.stringify(savedKeys));
+            setModels(prev => prev.map(m => m.id === saved.id ? { ...saved, apiKey: currentKey } : m));
+          }
+        } else {
+          // 用户没改apiKey，从 sessionStorage 恢复真实 key 并发送（因为前端 state 的 apiKey 可能是 masked/empty）
+          const { apiKey: _ignored, ...modelWithoutKey } = model;
+          const realKeyToSave = currentEditingApiKeyRef.current;
+          const modelToSave = realKeyToSave ? { ...modelWithoutKey, apiKey: realKeyToSave } : modelWithoutKey;
+          const res = await fetch(`/api/models/${model.id}`, {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(modelToSave),
+          });
+          if (res.ok) {
+            const saved = await res.json();
+            // 也存到 sessionStorage
+            if (realKeyToSave) {
+              const savedKeys: Record<string, string> = JSON.parse(sessionStorage.getItem(SESSION_KEY) || '{}');
+              savedKeys[saved.id] = realKeyToSave;
+              sessionStorage.setItem(SESSION_KEY, JSON.stringify(savedKeys));
+            }
+            setModels(prev => prev.map(m => m.id === saved.id ? { ...saved, apiKey: realKeyToSave || '' } : m));
+          }
         }
+        apiKeyEditedRef.current = false;
       }
     } catch (e) {
       console.error('Failed to save model', e);
@@ -121,6 +182,12 @@ export const Settings: React.FC = () => {
 
   const startEdit = (model: ModelConfig) => {
     setIsAddingNew(false);
+    apiKeyEditedRef.current = false;
+    // 从 sessionStorage 恢复真实 key（因为 models 里的 key 可能是 masked 的）
+    const savedKeys: Record<string, string> = JSON.parse(sessionStorage.getItem(SESSION_KEY) || '{}');
+    const realKey = savedKeys[model.id] || model.apiKey || '';
+    currentEditingApiKeyRef.current = realKey;
+    pendingApiKeyRef.current = realKey || null;
     setEditingModel({ ...model, apiKey: '' }); // 不显示现有 key
   };
 
@@ -245,7 +312,7 @@ export const Settings: React.FC = () => {
                 <input
                   type="password"
                   value={editingModel.apiKey}
-                  onChange={e => setEditingModel({ ...editingModel, apiKey: e.target.value })}
+                  onChange={e => { apiKeyEditedRef.current = true; currentEditingApiKeyRef.current = e.target.value; setEditingModel({ ...editingModel, apiKey: e.target.value }); }}
                   placeholder={isAddingNew ? "sk-xxxx" : "留空则保持原配置"}
                   className="input-warm"
                 />

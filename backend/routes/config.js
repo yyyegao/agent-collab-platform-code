@@ -107,6 +107,8 @@ router.post('/models', (req, res) => {
 
 // PUT /api/models/:id - 更新模型
 router.put('/models/:id', (req, res) => {
+  console.log('[PUT /api/models/:id] params.id=', req.params.id);
+  console.log('[PUT /api/models/:id] body=', JSON.stringify({...req.body, apiKey: req.body.apiKey ? '[HAS_KEY]' : '[EMPTY]'}));
   const config = readConfig();
   const idx = config.models.findIndex(m => m.id === req.params.id);
   if (idx === -1) {
@@ -115,13 +117,15 @@ router.put('/models/:id', (req, res) => {
   
   const { name, provider, model, apiKey, baseUrl, appId, temperature, maxTokens } = req.body;
   const current = config.models[idx];
+  console.log('[PUT /api/models/:id] current apiKey=', current.apiKey ? '[HAS_KEY]' : '[EMPTY]');
+  console.log('[PUT /api/models/:id] apiKey from body=', apiKey ? '[HAS_KEY]' : '[EMPTY]');
   
   config.models[idx] = {
     ...current,
     name: name !== undefined ? name : current.name,
     provider: provider !== undefined ? provider : current.provider,
     model: model !== undefined ? model : current.model,
-    apiKey: apiKey !== undefined ? apiKey : current.apiKey,
+    apiKey: (apiKey !== undefined && apiKey !== '') ? apiKey : current.apiKey,
     baseUrl: baseUrl !== undefined ? baseUrl : current.baseUrl,
     appId: appId !== undefined ? appId : current.appId,
     temperature: temperature !== undefined ? temperature : current.temperature,
@@ -129,6 +133,7 @@ router.put('/models/:id', (req, res) => {
   };
   
   const saved = writeConfig(config);
+  console.log('[PUT /api/models/:id] saved apiKey=', saved.models[idx].apiKey ? '[HAS_KEY]' : '[EMPTY]');
   res.json({ ...saved.models[idx], apiKey: saved.models[idx].apiKey ? '******' : '' });
 });
 
