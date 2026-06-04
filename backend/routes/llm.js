@@ -6,6 +6,45 @@ const path = require('path');
 const https = require('https');
 const http = require('http');
 const { readCollection } = require('../utils/storage');
+// ============ 上帝独占工具白名单（2026-06-04）============
+const GOD_ONLY_TOOLS = new Set([
+  'list_agents',
+  'create_group',
+  'add_group_member',
+  'get_group_info',
+  'send_group_message',
+  'send_private_message',
+  'create_task',
+  'create_sub_task',
+  'update_sub_task',
+  'get_all_sub_tasks_progress',
+]);
+
+
+const pipelineMod = require('../utils/pipeline');
+const EventEmitter = require('events');
+const eventBus = global._eventBus || new EventEmitter();
+if (!global._eventBus) global._eventBus = eventBus;
+eventBus.setMaxListeners(100);
+
+
+// ============ 思考块过滤（2026-06-03 修复）============
+// MiniMax M3 默认 thinking 模式会输出<think>...</think> 块，前端显示成乱码
+// 出口前统一剥掉，保留干净内容
+function stripThinkBlocks(text) {
+  if (!text) return text;
+  // 剥 <answer>...</answer> 块（minimax 有时包在 answer 里）
+  let s = text;
+  // <think>...</think> 多行
+  s = s.replace(/<think>[\s\S]*?<\/think>/g, '');
+  // <thinking>...</thinking>
+  s = s.replace(/<thinking>[\s\S]*?<\/thinking>/g, '');
+  // 开头/结尾的 <answer> 标签
+  s = s.replace(/<\/?answer>/g, '');
+  // 残留的多余换行（前导/尾随）
+  s = s.replace(/^\s*\n+/, '').replace(/\n+\s*$/, '').trim();
+  return s;
+}
 
 // ============ Agent 记忆加载 ============
 
@@ -314,6 +353,13 @@ async function imageGenerate(prompt, size = '1024x1024') {
 
 // 创建群聊
 async function createGroup(name, description, memberIds) {
+  // ✨ 修复：拒绝空名字/空成员（之前产生 15 个"新群组"脏数据）
+  if (!name || !name.trim()) {
+    return { success: false, error: 'group name 不能为空（请传入有意义的群名）' };
+  }
+  if (!memberIds || !Array.isArray(memberIds) || memberIds.length < 2) {
+    return { success: false, error: 'memberIds 必须是至少 2 个 agent ID 的数组（群聊至少需要 2 个成员）' };
+  }
   const { v4: uuidv4 } = require('uuid');
   const { readCollection, writeCollection } = require('../utils/storage');
   const agents = readCollection('agents');
@@ -431,6 +477,14 @@ async function updateSubTaskProgress(taskId, subTaskId, status, progress, progre
 // 查询所有子任务进度
 async function getAllSubTasksProgress() {
   const { readCollection } = require('../utils/storage');
+
+
+const pipelineMod = require('../utils/pipeline');
+const EventEmitter = require('events');
+const eventBus = global._eventBus || new EventEmitter();
+if (!global._eventBus) global._eventBus = eventBus;
+eventBus.setMaxListeners(100);
+
   const tasks = readCollection('tasks');
   const allSubTasks = [];
   tasks.forEach(task => {
@@ -512,6 +566,14 @@ async function knowledgeList() {
 // 查询所有Agent
 async function listAllAgents() {
   const { readCollection } = require('../utils/storage');
+
+
+const pipelineMod = require('../utils/pipeline');
+const EventEmitter = require('events');
+const eventBus = global._eventBus || new EventEmitter();
+if (!global._eventBus) global._eventBus = eventBus;
+eventBus.setMaxListeners(100);
+
   const agents = readCollection('agents');
   return {
     success: true,
@@ -523,6 +585,14 @@ async function listAllAgents() {
 // 获取群详情
 async function getGroupInfo(groupId) {
   const { readCollection } = require('../utils/storage');
+
+
+const pipelineMod = require('../utils/pipeline');
+const EventEmitter = require('events');
+const eventBus = global._eventBus || new EventEmitter();
+if (!global._eventBus) global._eventBus = eventBus;
+eventBus.setMaxListeners(100);
+
   const groups = readCollection('groups');
   const group = groups.find(g => g.id === groupId);
   if (!group) return { success: false, error: 'Group not found' };
@@ -637,7 +707,269 @@ async function sendPrivateMessage(toAgentId, fromAgentId, content, context = '')
 }
 
 // 工具执行入口
-async function executeTool(toolName, args) {
+// ============ Pipeline 流水线（2026-06-04 新增）============
+async function dispatchPipeline(taskTitle, steps, createdBy) {
+  if (!Array.isArray(steps) || steps.length === 0) {
+    return { success: false, error: 'steps 必须是非空数组' };
+  }
+  const result = pipelineMod.createPipeline(taskTitle, createdBy, steps);
+  if (result.error) return { success: false, error: result.error };
+  console.log(`[Pipeline] 创建流水线 ${result.id} 任务="${taskTitle}" 共${steps.length}步`);
+  setTimeout(() => {
+    eventBus.emit('pipeline_dispatch', { pipelineId: result.id, stepIndex: 0 });
+  }, 200);
+  return {
+    success: true,
+    pipelineId: result.id,
+    taskTitle,
+    totalSteps: steps.length,
+    firstStep: { agentName: steps[0].agentName, prompt: steps[0].prompt },
+  };
+}
+
+function getPipelineStatus(pipelineId) {
+  const p = pipelineMod.getPipeline(pipelineId);
+  if (!p) return { success: false, error: '流水线不存在' };
+  return {
+    success: true,
+    pipelineId,
+    status: p.status,
+    currentStep: p.currentStep,
+    totalSteps: p.steps.length,
+    steps: p.steps.map((s, i) => ({
+      index: i,
+      agentName: s.agentName,
+      status: s.status,
+      result: s.result?.substring(0, 200) || null,
+    })),
+    finalSummary: p.finalSummary,
+  };
+}
+
+async function triggerPipelineStep(pipelineId, stepIndex) {
+  const p = pipelineMod.getPipeline(pipelineId);
+  if (!p || p.status === 'completed' || p.status === 'failed') return;
+  if (stepIndex >= p.steps.length) {
+    const summary = buildPipelineSummary(p);
+    pipelineMod.finishPipeline(pipelineId, summary);
+    notifyGodOfPipelineCompletion(p, summary);
+    await wakeGodWithPipelineSummary(p, summary);
+    if (global._io) global._io.emit('pipeline_completed', { pipelineId, summary });
+    return;
+  }
+  const step = p.steps[stepIndex];
+  console.log(`[Pipeline] 触发 ${pipelineId} step ${stepIndex} (${step.agentName})`);
+  pipelineMod.startStep(pipelineId, stepIndex);
+  try {
+    const reply = await callSubAgentForPipeline(step.agentId, step.prompt, step.context || '');
+    pipelineMod.completeCurrentStep(pipelineId, reply);
+    setTimeout(() => {
+      eventBus.emit('pipeline_dispatch', { pipelineId, stepIndex: stepIndex + 1 });
+    }, 500);
+  } catch (e) {
+    pipelineMod.failCurrentStep(pipelineId, e.message);
+    notifyGodOfPipelineCompletion(p, `流水线失败：${e.message}`);
+  }
+}
+
+async function callSubAgentForPipeline(agentId, prompt, context) {
+  const agentsPath = path.join(__dirname, '../data/agents.json');
+  const agents = JSON.parse(fs.readFileSync(agentsPath, 'utf-8'));
+  const agent = agents.find(a => a.id === agentId);
+  if (!agent) throw new Error(`Agent ${agentId} 不存在`);
+
+  const systemPrompt = agent.systemPrompt || `你是一个名为 ${agent.name} 的 AI 助手。`;
+  // ✨ 修复 #2：子 agent 在流水线中加载自己的 MEMORY.md 和最近对话
+  let messages = injectMemoryIntoMessages(
+    [{ role: 'system', content: systemPrompt }],
+    agentId
+  );
+
+  if (context) {
+    messages.push({
+      role: 'user',
+      content: `【上游协作结果（请基于此继续你的工作）】\n${context}\n\n【你的任务】\n${prompt}\n\n请专注于你自己的专业领域，给出高质量的分析或结果。完成后用简洁的语言回复。`,
+    });
+  } else {
+    messages.push({
+      role: 'user',
+      content: `【任务】\n${prompt}\n\n请专注于你自己的专业领域，给出高质量的分析或结果。完成后用简洁的语言回复。`,
+    });
+  }
+
+  const provider = agent.provider || 'longcat';
+  let baseUrl = agent.baseUrl || '';
+  if (!baseUrl) {
+    if (provider === 'longcat') baseUrl = 'https://api.longcat.chat/v1';
+    else if (provider === 'deepseek') baseUrl = 'https://api.deepseek.com/v1';
+    else if (provider === 'minimax') baseUrl = 'https://api.minimaxi.com/v1';
+    else baseUrl = 'https://api.longcat.chat/v1';
+  }
+  const chatPath = provider === 'minimax' ? '/text/chatcompletion_v2' : '/chat/completions';
+  const apiKey = agent.apiKey || '';
+
+  const body = JSON.stringify({
+    model: agent.model || 'LongCat-Flash-Chat',
+    messages,
+    max_tokens: 2048,
+    temperature: 0.7,
+  });
+
+  const urlObj = new URL(baseUrl + chatPath);
+  const options = {
+    hostname: urlObj.hostname,
+    port: urlObj.port || (urlObj.protocol === 'https:' ? 443 : 80),
+    path: urlObj.pathname,
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'Authorization': `Bearer ${apiKey}`,
+      'Content-Length': Buffer.byteLength(body),
+    },
+  };
+
+  return new Promise((resolve, reject) => {
+    const req = (urlObj.protocol === 'https:' ? require('https') : require('http'))
+      .request(options, (res) => {
+        let data = '';
+        res.on('data', (chunk) => data += chunk);
+        res.on('end', () => {
+          try {
+            const result = JSON.parse(data);
+            if (result.choices?.[0]?.message?.content) {
+              resolve(result.choices[0].message.content);
+            } else if (result.choices?.[0]?.message?.reasoning_content) {
+              resolve(result.choices[0].message.reasoning_content);
+            } else {
+              reject(new Error(`LLM 返回格式异常: ${data.substring(0, 200)}`));
+            }
+          } catch (e) {
+            reject(new Error(`解析 LLM 响应失败: ${e.message}`));
+          }
+        });
+      });
+    req.on('error', (e) => reject(new Error(`LLM 请求失败: ${e.message}`)));
+    req.write(body);
+    req.end();
+  });
+}
+
+function buildPipelineSummary(p) {
+  let s = `# 流水线完成报告\n\n`;
+  s += `**任务**: ${p.taskTitle}\n`;
+  s += `**总步数**: ${p.steps.length}\n\n`;
+  s += `---\n\n`;
+  p.steps.forEach((step, idx) => {
+    s += `## 第 ${idx + 1} 步：${step.agentName}\n\n`;
+    if (step.status === 'completed' && step.result) {
+      s += step.result + '\n\n';
+    } else if (step.status === 'failed') {
+      s += `❌ 失败：${step.error}\n\n`;
+    } else {
+      s += `⏳ 状态：${step.status}\n\n`;
+    }
+  });
+  return s;
+}
+
+async function notifyGodOfPipelineCompletion(pipeline, summary) {
+  try {
+    const messagesPath = path.join(__dirname, '../data/messages.json');
+    let msgs = [];
+    if (fs.existsSync(messagesPath)) msgs = JSON.parse(fs.readFileSync(messagesPath, 'utf-8'));
+    msgs.push({
+      id: `msg_${Date.now()}`,
+      from: 'pipeline_system',
+      to: 'god_agent_001',
+      type: 'pipeline_completion',
+      pipelineId: pipeline.id,
+      content: summary,
+      timestamp: Date.now(),
+    });
+    fs.writeFileSync(messagesPath, JSON.stringify(msgs, null, 2));
+  } catch (e) {
+    console.error('[Pipeline] 通知上帝失败:', e.message);
+  }
+}
+
+async function wakeGodWithPipelineSummary(pipeline, summary) {
+  try {
+    const userPrompt = `【系统通知：流水线已完成】\n\n任务：${pipeline.taskTitle}\n流水线 ID：${pipeline.id}\n完成步数：${pipeline.steps.length}\n\n完整结果汇总：\n${summary}\n\n请基于以上结果，用自然、友好的语言给用户呈现最终的完整报告。包括：\n1. 简要说明任务完成情况\n2. 提炼各步的关键发现\n3. 给出综合结论\n\n请用中文回复。`;
+    const port = process.env.PORT || 3001;
+    const body = JSON.stringify({ agentId: 'god_agent_001', message: userPrompt });
+    const options = {
+      hostname: '127.0.0.1',
+      port,
+      path: '/api/llm/chat',
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Content-Length': Buffer.byteLength(body),
+        'x-agent-id': 'god_agent_001',
+      },
+    };
+    return new Promise((resolve) => {
+      const req = require('http').request(options, (res) => {
+        let data = '';
+        res.on('data', chunk => data += chunk);
+        res.on('end', () => {
+          try {
+            const result = JSON.parse(data);
+            const reply = result.choices?.[0]?.message?.content || result.reply || '(无回复)';
+            console.log(`[Pipeline] 上帝回复用户: ${reply.substring(0, 100)}...`);
+            const messagesPath = path.join(__dirname, '../data/messages.json');
+            let msgs = [];
+            if (fs.existsSync(messagesPath)) msgs = JSON.parse(fs.readFileSync(messagesPath, 'utf-8'));
+            msgs.push({
+              id: `msg_${Date.now()}`,
+              from: 'god_agent_001',
+              to: 'user',
+              type: 'pipeline_summary',
+              pipelineId: pipeline.id,
+              content: reply,
+              timestamp: Date.now(),
+            });
+            fs.writeFileSync(messagesPath, JSON.stringify(msgs, null, 2));
+            if (global._io) global._io.emit('god_reply', { pipelineId: pipeline.id, reply });
+          } catch (e) {
+            console.error('[Pipeline] 解析上帝回复失败:', e.message);
+          }
+          resolve();
+        });
+      });
+      req.on('error', (e) => {
+        console.error('[Pipeline] 唤醒上帝失败:', e.message);
+        resolve();
+      });
+      req.write(body);
+      req.end();
+    });
+  } catch (e) {
+    console.error('[Pipeline] wakeGod 异常:', e.message);
+  }
+}
+
+async function executeTool(toolName, args, agentId = null) {
+  // 2026-06-04 权限校验：上帝独占工具只能由上帝调用
+  if (GOD_ONLY_TOOLS.has(toolName)) {
+    const isGod = agentId === 'god_agent_001' || agentId === '上帝'
+                  || (typeof agentId === 'string' && agentId.startsWith('god_'));
+    if (!isGod) {
+      // 进一步读 agents.json 看 metadata.isGod
+      try {
+        const agents = JSON.parse(fs.readFileSync(path.join(__dirname, '../data/agents.json'), 'utf-8'));
+        const a = agents.find(x => x.id === agentId);
+        if (a && a.metadata && a.metadata.isGod) {
+          // OK
+        } else {
+          return { success: false, error: `⛔ 权限拒绝：${toolName} 是上帝独占工具，只有上帝 (god_agent_001) 可以调用。` };
+        }
+      } catch (e) {
+        return { success: false, error: `⛔ 权限拒绝：${toolName} 是上帝独占工具。` };
+      }
+    }
+  }
+
   console.log(`[Tool] ${toolName}:`, args);
   
   try {
@@ -854,63 +1186,230 @@ function parseToolCalls(text) {
   return calls;
 }
 
-// 自动记忆存档 - 每次对话后自动提取关键信息写入 MEMORY.md
+// 自动记忆存档 - 每次对话后追加对话索引（不重复全文）+ 按需触发 LLM 提炼
 async function autoSaveMemory(agentId, userMessage, agentResponse) {
   try {
-    // 跳过 god_agent
     if (agentId === 'god_agent_001') return;
-    
     const workspacePath = getWorkspacePath(agentId);
     if (!workspacePath) return;
-    
     const memoryFile = path.join(workspacePath, 'MEMORY.md');
-    
-    // 读取现有记忆
-    let existingContent = '';
-    if (fs.existsSync(memoryFile)) {
-      existingContent = fs.readFileSync(memoryFile, 'utf-8');
+    const convDir = path.join(workspacePath, 'conversations');
+    if (!fs.existsSync(memoryFile)) return;
+
+    let content = fs.readFileSync(memoryFile, 'utf-8');
+    const now = new Date().toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai' });
+    const convTs = Date.now();
+
+    // 1. 写 conversations/conv_{ts}.json
+    if (!fs.existsSync(convDir)) fs.mkdirSync(convDir, { recursive: true });
+    const convFilename = `conv_${convTs}.json`;
+    const convData = {
+      agentId,
+      timestamp: convTs,
+      userMessage: String(userMessage).substring(0, 2000),
+      agentResponse: String(agentResponse).substring(0, 4000),
+    };
+    fs.writeFileSync(path.join(convDir, convFilename), JSON.stringify(convData, null, 2), 'utf-8');
+
+    // 2. 在"对话索引"段追加一行
+    const userSnippet = String(userMessage).substring(0, 60).replace(/\n/g, ' ');
+    const replySnippet = String(agentResponse).substring(0, 80).replace(/\n/g, ' ');
+    const newIndexLine = `- [${now}] ${convFilename} | 用户:"${userSnippet}..." | 答:"${replySnippet}..."`;
+
+    if (content.includes('## \u{1F4DD} 三、对话索引')) {
+      content = content.replace(
+        '_（暂无，等待首次对话）_',
+        newIndexLine
+      );
     }
-    
-    // 提取关键信息（用户意图和Agent回复的关键点）
-    const timestamp = new Date().toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai' });
-    
-    // 生成要追加的记忆内容
-    const newMemory = `\n\n---\n## 对话记录 [${timestamp}]\n\n**用户**: ${userMessage.substring(0, 200)}${userMessage.length > 200 ? '...' : ''}\n\n**Agent回复要点**: ${agentResponse.substring(0, 300)}${agentResponse.length > 300 ? '...' : ''}`;
-    
-    // 检查是否已有相同的对话记录（避免重复）
-    if (userMessage && existingContent.includes(userMessage.substring(0, 50))) {
-      return; // 已有记录，跳过
+
+    // 3. 维护 50 条上限
+    const indexMatch = content.match(/## \u{1F4DD} 三、对话索引[\s\S]*?\n\n/);
+    if (indexMatch) {
+      const section = indexMatch[0];
+      const lineMatches = section.match(/^- \[/gm) || [];
+      if (lineMatches.length > 50) {
+        const lines = section.split('\n');
+        const dataLines = lines.filter(l => l.startsWith('- ['));
+        const trimmed = dataLines.slice(-50);
+        const rebuilt = lines.slice(0, lines.findIndex(l => l.startsWith('- [')) || 0)
+          .concat(trimmed, '', '---', '').join('\n');
+        content = content.replace(section, rebuilt);
+      }
     }
-    
-    // 追加到文件
-    const updatedContent = existingContent + newMemory;
-    fs.writeFileSync(memoryFile, updatedContent, 'utf-8');
-    console.log(`[Memory] 已自动存档到 ${memoryFile}`);
-    
+
+    // 4. 更新头部统计
+    const convCount = (content.match(/^- \[/gm) || []).length;
+    content = content.replace(/\*\*最后更新\*\*: [^\n]*/, `**最后更新**: ${now}`);
+    content = content.replace(/\*\*总对话次数\*\*: \d+/, `**总对话次数**: ${convCount}`);
+
+    fs.writeFileSync(memoryFile, content, 'utf-8');
+    console.log(`[Memory] ${agentId} 索引已更新 (${convCount} 条对话)`);
+
+    // 5. 每 10 次对话自动触发 LLM 提炼
+    if (convCount > 0 && convCount % 10 === 0) {
+      curateMemory(agentId).catch(e => console.error('[Memory] 提炼失败:', e.message));
+    }
   } catch (e) {
     console.error('[Memory] 自动存档失败:', e.message);
   }
 }
 
+// LLM 提炼关键记忆（每 10 次对话触发）
+async function curateMemory(agentId) {
+  try {
+    const workspacePath = getWorkspacePath(agentId);
+    if (!workspacePath) return;
+    const convDir = path.join(workspacePath, 'conversations');
+    if (!fs.existsSync(convDir)) return;
+
+    const files = fs.readdirSync(convDir)
+      .filter(f => f.startsWith('conv_') && f.endsWith('.json'))
+      .sort().reverse().slice(0, 5);
+    if (files.length === 0) return;
+
+    const convSamples = files.map(f => {
+      try {
+        const c = JSON.parse(fs.readFileSync(path.join(convDir, f), 'utf-8'));
+        return `[${f}]\n用户: ${c.userMessage}\nAgent: ${c.agentResponse}`;
+      } catch (e) { return ''; }
+    }).filter(Boolean).join('\n\n---\n\n');
+
+    const agentsPath = path.join(__dirname, '../data/agents.json');
+    const agents = JSON.parse(fs.readFileSync(agentsPath, 'utf-8'));
+    const agent = agents.find(a => a.id === agentId);
+    if (!agent) return;
+
+    const provider = agent.provider || 'longcat';
+    let baseUrl = agent.baseUrl || '';
+    if (!baseUrl) {
+      if (provider === 'longcat') baseUrl = 'https://api.longcat.chat/v1';
+      else if (provider === 'deepseek') baseUrl = 'https://api.deepseek.com/v1';
+      else if (provider === 'minimax') baseUrl = 'https://api.minimaxi.com/v1';
+      else baseUrl = 'https://api.longcat.chat/v1';
+    }
+    const chatPath = provider === 'minimax' ? '/text/chatcompletion_v2' : '/chat/completions';
+
+    const prompt = `你是 ${agent.name}，一名 AI 助手。请从以下最近的对话中提取 1-3 条最值得长期记住的关键信息（用户偏好、事实发现、重要决策、经验教训等）。\n\n**输出格式要求**（严格遵守，只输出条目）：\n- YYYY-MM-DD: 关键信息\n- YYYY-MM-DD: 关键信息\n\n**对话内容**：\n${convSamples.substring(0, 4000)}`;
+
+    const payload = JSON.stringify({
+      model: agent.model || 'LongCat-Flash-Chat',
+      messages: [{ role: 'user', content: prompt }],
+      max_tokens: 400,
+      temperature: 0.3,
+    });
+
+    const urlObj = new URL(baseUrl + chatPath);
+    const reqOpts = {
+      hostname: urlObj.hostname,
+      port: urlObj.port || (urlObj.protocol === 'https:' ? 443 : 80),
+      path: urlObj.pathname,
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Authorization': `Bearer ${agent.apiKey}`,
+        'Content-Length': Buffer.byteLength(payload),
+      },
+    };
+
+    await new Promise((resolve) => {
+      const req = (urlObj.protocol === 'https:' ? require('https') : require('http'))
+        .request(reqOpts, (res) => {
+          let data = '';
+          res.on('data', chunk => data += chunk);
+          res.on('end', () => {
+            try {
+              const result = JSON.parse(data);
+              const insights = result.choices?.[0]?.message?.content || '';
+              const newLines = insights.split('\n')
+                .map(l => l.replace(/^[\s\u2022]+/, '').trim())
+                .filter(l => /^\d{4}-\d{2}-\d{2}:/.test(l))
+                .map(l => `- ${l}`)
+                .slice(0, 3);
+
+              if (newLines.length === 0) {
+                console.log(`[Memory] ${agentId} 提炼无结果`);
+                return resolve();
+              }
+
+              const memoryFile = path.join(workspacePath, 'MEMORY.md');
+              let c = fs.readFileSync(memoryFile, 'utf-8');
+
+              if (c.includes('_（暂无，待对话积累后由 LLM 提取）_')) {
+                c = c.replace('_（暂无，待对话积累后由 LLM 提取）_', newLines.join('\n'));
+              } else {
+                c = c.replace(
+                  /## \u{1F4CC} 二、关键记忆[\s\S]*?---\n/,
+                  m => m + newLines.join('\n') + '\n'
+                );
+              }
+
+              const lines = (c.match(/^- \d{4}-\d{2}-\d{2}:.+$/gm) || []);
+              if (lines.length > 30) {
+                const allLines = c.split('\n');
+                const toKeep = lines.slice(-30);
+                const firstKeepIdx = allLines.findIndex(l => l === toKeep[0]);
+                c = allLines.slice(0, firstKeepIdx).concat(toKeep).join('\n');
+              }
+
+              fs.writeFileSync(memoryFile, c, 'utf-8');
+              console.log(`[Memory] ${agentId} 提炼完成，新增 ${newLines.length} 条关键记忆`);
+            } catch (e) {
+              console.error('[Memory] 提炼解析失败:', e.message);
+            }
+            resolve();
+          });
+        });
+      req.on('error', (e) => {
+        console.error('[Memory] 提炼 LLM 调用失败:', e.message);
+        resolve();
+      });
+      req.write(payload);
+      req.end();
+    });
+  } catch (e) {
+    console.error('[Memory] 提炼异常:', e.message);
+  }
+}
+
 // LLM 代理路由 - 支持 [TOOL_CALL] 块循环执行
 router.post('/chat', async (req, res) => {
-  const { provider, model, messages, temperature, maxTokens, baseUrl: reqBaseUrl } = req.body;
+  const { provider: rawProvider, model: rawModel, messages, temperature, maxTokens, baseUrl: reqBaseUrl } = req.body;
   const apiKey = req.headers['x-api-key'];
   const agentId = req.headers['x-agent-id'];
   const appId = req.headers['x-app-id'] || req.body.appId; // MiniMax GroupId
-  
-  console.log(`[/llm/chat] req.body keys: ${Object.keys(req.body).join(', ')}, provider=${provider}, model=${model}`);
-  
-  let baseUrl = req.body.baseUrl || '';
+
+  // 2026-06-03 修复：前端 localStorage 兜底会传旧的、错误的 model/baseUrl
+  // （如 minimax-m3-highspeed / api.minimax.chat），这里做兼容映射
+  const MODEL_ALIASES = {
+    'minimax-m3-highspeed': 'MiniMax-M3',
+    'minimax-m2.7-highspeed': 'MiniMax-M2.7-highspeed',
+    'minimax-m2.5-highspeed': 'MiniMax-M2.5-highspeed',
+    'MiniMax-M3-highspeed': 'MiniMax-M3',
+  };
+  const BASEURL_ALIASES = {
+    'https://api.minimax.chat/v1': 'https://api.minimaxi.com/v1',
+    'https://api.minimax.chat': 'https://api.minimaxi.com/v1',
+  };
+  const model = MODEL_ALIASES[rawModel] || rawModel;
+  const provider = rawProvider;
+  const baseUrlAliased = BASEURL_ALIASES[reqBaseUrl || ''] || (reqBaseUrl || '');
+
+  console.log(`[/llm/chat] provider=${provider}, model=${rawModel}->${model}, baseUrl=${reqBaseUrl || '(empty)'}->${baseUrlAliased || '(empty)'}`);
+
+  let baseUrl = baseUrlAliased;
   let chatPath = '/chat/completions';
   
   // 如果没传 baseUrl，用 provider 默认的
   if (!baseUrl) {
     if (provider === 'minimax') {
-      baseUrl = 'https://api.minimax.chat/v1';
-      chatPath = '/text/chatcompletion_v2'; // MiniMax 专用路径
+      // 2026-06-03 修复：minimax 官方域名改为 api.minimaxi.com（minimax.chat 已 1004 认证失败）
+      baseUrl = 'https://api.minimaxi.com/v1';
+      chatPath = '/chat/completions';
     } else if (provider === 'longcat') {
-      baseUrl = 'https://api.longcat.chat/openai/v1';
+      // 2026-06-03 修复：longcat 端点 401/已下架 LongCat-Flash-Chat，回退到 minimax
+      baseUrl = 'https://api.minimaxi.com/v1';
+      chatPath = '/chat/completions';
     } else if (provider === 'deepseek') {
       baseUrl = 'https://api.deepseek.com/v1';
     } else if (provider === 'openai') {
@@ -1025,8 +1524,9 @@ router.post('/chat', async (req, res) => {
         'Content-Type': 'application/json',
         'Authorization': `Bearer ${apiKey}`,
       };
-      // MiniMax 需要额外的 GroupId 头
-      if (provider === 'minimax' && appId) {
+      // 2026-06-03 修复：minimaxi.com 不再需要 GroupId 头（仅在用 minimax.chat 旧端点时需要）
+      // 保留兼容：如果用户显式传了 appId，依然加上
+      if (provider === 'minimax' && appId && baseUrl.includes('minimax.chat')) {
         headers['GroupId'] = appId;
       }
       
@@ -1066,7 +1566,7 @@ router.post('/chat', async (req, res) => {
               if (cmd.tool && cmd.args !== undefined) {
                 console.log(`[God JSON命令] ${cmd.tool}`, cmd.args);
                 allToolsUsed.push(cmd.tool);
-                const result = await executeTool(cmd.tool, cmd.args);
+                const result = await executeTool(cmd.tool, cmd.args, agentId);
                 const resultContent = result.success
                   ? (typeof result.result === 'object' ? JSON.stringify(result.result, null, 2) : String(result.result))
                   : `Error: ${result.error}`;
@@ -1098,7 +1598,7 @@ router.post('/chat', async (req, res) => {
       for (const call of toolCalls) {
         console.log(`  -> Executing: ${call.tool}`, call.args);
         allToolsUsed.push(call.tool); // 记录工具名
-        const result = await executeTool(call.tool, call.args);
+        const result = await executeTool(call.tool, call.args, agentId);
         
         let resultContent;
         if (result.success) {
@@ -1147,6 +1647,14 @@ router.post('/chat', async (req, res) => {
       // 自动记忆存档（提取最后一条用户消息）
       const lastUserMsg = messages.filter(m => m.role === 'user').pop()?.content || '';
       let agentReply = finalResponse.choices?.[0]?.message?.content || '';
+      // 2026-06-03 修复：剥掉 M3 thinking 模式输出的 <think> 块
+      const cleanReply = stripThinkBlocks(agentReply);
+      if (cleanReply !== agentReply) {
+        console.log(`[/llm/chat] stripped think block (was ${agentReply.length} chars, now ${cleanReply.length})`);
+        agentReply = cleanReply;
+        // 同步回 finalResponse，确保 res.json 发出去的是干净内容
+        finalResponse.choices[0].message.content = agentReply;
+      }
       
       // 如果回复内容是 JSON 格式，尝试提取其中的文本内容
       if (agentReply.trim().startsWith('{')) {
@@ -1250,6 +1758,7 @@ router.post('/bot/chat', async (req, res) => {
     }
   } catch (e) {}
   const agent = agents.find(a => a.id === agentId);
+  if (!agent) console.log(`[/llm/chat] agent not found: ${agentId} (loaded ${agents.length} agents from ${agentsPath})`);
 
   if (!globalConfig.apiKey) {
     return res.status(500).json({ error: '后端未配置 API Key，请在 ACP 前端设置中配置' });
@@ -1314,7 +1823,7 @@ router.post('/bot/chat', async (req, res) => {
   } else {
     systemPrompt += `
 
-【你是上帝，你负责多Agent协同任务】
+【你的角色 - 子 Agent】
 当你收到复杂任务，需要多个子Agent协作完成时，你必须按以下流程执行：
 
 **第一步：查询可用Agent**
@@ -1511,7 +2020,7 @@ router.post('/bot/chat', async (req, res) => {
       for (const call of toolCalls) {
         console.log(`  -> Executing: ${call.tool}`, call.args);
         allToolsUsed.push(call.tool);
-        const result = await executeTool(call.tool, call.args);
+        const result = await executeTool(call.tool, call.args, agentId);
         const resultContent = result.success
           ? (typeof result.result === 'object' ? JSON.stringify(result.result, null, 2) : String(result.result))
           : `Error: ${result.error}`;
@@ -1612,7 +2121,24 @@ router.post('/bot/chat', async (req, res) => {
 });
 
 router.get('/tools', (req, res) => {
-  res.json({ tools: TOOLS });
+  res.json({
+    tools: TOOLS,
+    godOnlyTools: Array.from(GOD_ONLY_TOOLS),
+  });
 });
 
 module.exports = router;
+
+// ============ 导出工具函数（供测试和内部 worker 使用）============
+module.exports = router;
+module.exports.executeTool = executeTool;
+module.exports.dispatchPipeline = dispatchPipeline;
+module.exports.getPipelineStatus = getPipelineStatus;
+module.exports.triggerPipelineStep = triggerPipelineStep;
+module.exports.callSubAgentForPipeline = callSubAgentForPipeline;
+module.exports.injectMemoryIntoMessages = injectMemoryIntoMessages;
+module.exports.loadAgentMemory = loadAgentMemory;
+module.exports.getWorkspacePath = getWorkspacePath;
+module.exports.autoSaveMemory = autoSaveMemory;
+module.exports.curateMemory = curateMemory;
+module.exports.eventBus = eventBus;

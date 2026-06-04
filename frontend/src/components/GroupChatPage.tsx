@@ -38,27 +38,30 @@ export const GroupChatPage: React.FC<GroupChatPageProps> = ({ group }) => {
   const [inputValue, setInputValue] = useState('');
   const messagesEndRef = useRef<HTMLDivElement>(null);
   
-  // 获取群聊中的 Agent
-  const groupAgents = agents.filter(a => group.agents.includes(a.id));
+  // 获取群聊中的 Agent（防御 group.agents 为 undefined）
+  const groupAgents = agents.filter(a => (group.agents || []).includes(a.id));
   
-  // 获取或创建群聊会话
-  let groupSession = sessions.find(s => s.id === group.id);
-  if (!groupSession) {
-    console.log('[GroupChatPage] Session not found for group', group.id, '- creating new session');
-    const newSession: ChatSession = {
-      id: group.id,
-      title: group.name,
-      type: 'group',
-      messages: [],
-      participants: group.agents,
-      createdAt: Date.now(),
-      updatedAt: Date.now(),
-    };
-    createGroupSession(newSession);
-    groupSession = newSession;
-  }
-  
+  // 获取或创建群聊会话（只读当前 store 状态）
+  const groupSession = sessions.find(s => s.id === group.id);
   const messages = groupSession?.messages || [];
+  
+  // ✨ 修复 bug：创建 session 必须在 useEffect 里（不能在 render body）
+  useEffect(() => {
+    if (!groupSession) {
+      console.log('[GroupChatPage] Session not found for group', group.id, '- creating new session');
+      const newSession: ChatSession = {
+        id: group.id,
+        title: group.name,
+        type: 'group',
+        messages: [],
+        participants: group.agents || [],
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+      };
+      createGroupSession(newSession);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [group.id, (group.agents || []).length]);
 
   // 加载历史消息
   useEffect(() => {

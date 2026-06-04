@@ -98,10 +98,20 @@ router.get('/models', (req, res) => {
 
 // POST /api/models - 添加新模型
 router.post('/models', (req, res) => {
+  console.log('[POST /api/models] body=', JSON.stringify({
+    name: req.body.name,
+    provider: req.body.provider,
+    model: req.body.model,
+    apiKey: req.body.apiKey ? '[HAS_KEY len=' + req.body.apiKey.length + ']' : '[EMPTY]',
+    apiKeyType: typeof req.body.apiKey,
+    baseUrl: req.body.baseUrl,
+  }));
   const config = readConfig();
   const newModel = createModelConfig(req.body);
+  console.log('[POST /api/models] created newModel.apiKey=', newModel.apiKey ? '[HAS_KEY len=' + newModel.apiKey.length + ']' : '[EMPTY]');
   config.models.push(newModel);
   const saved = writeConfig(config);
+  console.log('[POST /api/models] saved to disk apiKey=', saved.models[saved.models.length-1].apiKey ? '[HAS_KEY]' : '[EMPTY]');
   res.json({ ...newModel, apiKey: '' }); // 返回时不包含明文 key
 });
 

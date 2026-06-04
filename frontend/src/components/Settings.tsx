@@ -41,6 +41,9 @@ export const Settings: React.FC = () => {
   const [isAddingNew, setIsAddingNew] = useState(false);
 
   // sessionStorage key for persisting apiKeys
+  // 2026-06-03 修复：改用 localStorage 持久化 apiKey
+  // （原 sessionStorage 会在关 tab/换 tab 时丢失，导致老板必须反复粘贴）
+  // 注意：localStorage 明文存 key 有安全风险，前端项目可接受，生产环境应加密
   const SESSION_KEY = 'acp_model_apikeys';
 
   // 加载配置
@@ -50,7 +53,7 @@ export const Settings: React.FC = () => {
       .then(data => {
         if (data.models) {
           // Restore apiKeys from sessionStorage (since backend returns masked values)
-          const savedKeys: Record<string, string> = JSON.parse(sessionStorage.getItem(SESSION_KEY) || '{}');
+          const savedKeys: Record<string, string> = JSON.parse(localStorage.getItem(SESSION_KEY) || '{}');
           const modelsWithKeys = data.models.map((m: ModelConfig) => ({
             ...m,
             apiKey: savedKeys[m.id] || m.apiKey,
@@ -92,9 +95,9 @@ export const Settings: React.FC = () => {
           const saved = await res.json();
           // 后端返回的apiKey是masked，用newKey覆盖
           if (newKey) {
-            const savedKeys: Record<string, string> = JSON.parse(sessionStorage.getItem(SESSION_KEY) || '{}');
+            const savedKeys: Record<string, string> = JSON.parse(localStorage.getItem(SESSION_KEY) || '{}');
             savedKeys[saved.id] = newKey;
-            sessionStorage.setItem(SESSION_KEY, JSON.stringify(savedKeys));
+            localStorage.setItem(SESSION_KEY, JSON.stringify(savedKeys));
           }
           setModels(prev => [...prev, { ...saved, apiKey: newKey || '' }]);
         }
@@ -113,9 +116,9 @@ export const Settings: React.FC = () => {
           if (res.ok) {
             const saved = await res.json();
             // 保存到 sessionStorage
-            const savedKeys: Record<string, string> = JSON.parse(sessionStorage.getItem(SESSION_KEY) || '{}');
+            const savedKeys: Record<string, string> = JSON.parse(localStorage.getItem(SESSION_KEY) || '{}');
             savedKeys[saved.id] = currentKey;
-            sessionStorage.setItem(SESSION_KEY, JSON.stringify(savedKeys));
+            localStorage.setItem(SESSION_KEY, JSON.stringify(savedKeys));
             setModels(prev => prev.map(m => m.id === saved.id ? { ...saved, apiKey: currentKey } : m));
           }
         } else {
@@ -132,9 +135,9 @@ export const Settings: React.FC = () => {
             const saved = await res.json();
             // 也存到 sessionStorage
             if (realKeyToSave) {
-              const savedKeys: Record<string, string> = JSON.parse(sessionStorage.getItem(SESSION_KEY) || '{}');
+              const savedKeys: Record<string, string> = JSON.parse(localStorage.getItem(SESSION_KEY) || '{}');
               savedKeys[saved.id] = realKeyToSave;
-              sessionStorage.setItem(SESSION_KEY, JSON.stringify(savedKeys));
+              localStorage.setItem(SESSION_KEY, JSON.stringify(savedKeys));
             }
             setModels(prev => prev.map(m => m.id === saved.id ? { ...saved, apiKey: realKeyToSave || '' } : m));
           }
@@ -184,7 +187,7 @@ export const Settings: React.FC = () => {
     setIsAddingNew(false);
     apiKeyEditedRef.current = false;
     // 从 sessionStorage 恢复真实 key（因为 models 里的 key 可能是 masked 的）
-    const savedKeys: Record<string, string> = JSON.parse(sessionStorage.getItem(SESSION_KEY) || '{}');
+    const savedKeys: Record<string, string> = JSON.parse(localStorage.getItem(SESSION_KEY) || '{}');
     const realKey = savedKeys[model.id] || model.apiKey || '';
     currentEditingApiKeyRef.current = realKey;
     pendingApiKeyRef.current = realKey || null;
@@ -209,11 +212,26 @@ export const Settings: React.FC = () => {
 
         {/* 已有模型列表 */}
         <div className="space-y-3 mb-4">
-          {models.map(m => (
+          {models.map(m => {
+            // 2026-06-03 修复：显示 apiKey 是否已设置（关键 UX 改进）
+            const savedKeys: Record<string, string> = JSON.parse(localStorage.getItem(SESSION_KEY) || '{}');
+            const hasKey = !!(savedKeys[m.id] || (m.apiKey && m.apiKey !== '******' && m.apiKey !== ''));
+            return (
             <div key={m.id} className="flex items-center justify-between p-3 bg-warm-50 rounded-xl border border-warm-200">
               <div className="flex-1">
                 <div className="font-medium text-txt-primary">{m.name || '未命名'}</div>
-                <div className="text-sm text-txt-muted">{m.provider} / {m.model}</div>
+                <div className="text-sm text-txt-muted flex items-center gap-2">
+                  <span>{m.provider} / {m.model}</span>
+                  {hasKey ? (
+                    <span className="inline-flex items-center gap-1 text-xs px-2 py-0.5 bg-green-100 text-green-700 rounded-full font-medium">
+                      ✓ 已设置 API Key
+                    </span>
+                  ) : (
+                    <span className="inline-flex items-center gap-1 text-xs px-2 py-0.5 bg-red-100 text-red-600 rounded-full font-medium">
+                      ⚠ 未设置 API Key
+                    </span>
+                  )}
+                </div>
               </div>
               <div className="flex gap-2">
                 <button
@@ -230,7 +248,8 @@ export const Settings: React.FC = () => {
                 </button>
               </div>
             </div>
-          ))}
+            );
+          })}
         </div>
 
         {/* 添加新模型按钮 */}
@@ -309,6 +328,17 @@ export const Settings: React.FC = () => {
 
               <div>
                 <label className="label-warm">API Key {isAddingNew ? '' : '（不修改请留空）'}</label>
+                {/* 2026-06-03 修复：编辑时显示'✓ 已设置'提示，避免老板误以为没存 */}
+                {!isAddingNew && (() => {
+                  const savedKeys: Record<string, string> = JSON.parse(localStorage.getItem(SESSION_KEY) || '{}');
+                  const hasKey = !!(savedKeys[editingModel.id] || (editingModel.apiKey && editingModel.apiKey !== '******' && editingModel.apiKey !== ''));
+                  return hasKey ? (
+                    <div className="mb-2 p-2 bg-green-50 border border-green-200 rounded-lg text-sm text-green-700 flex items-center gap-2">
+                      <span>✓</span>
+                      <span>已设置 API Key。留空则保持原配置；如需更换 Key 请直接粘贴新值。</span>
+                    </div>
+                  ) : null;
+                })()}
                 <input
                   type="password"
                   value={editingModel.apiKey}

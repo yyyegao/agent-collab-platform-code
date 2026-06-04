@@ -38,7 +38,7 @@ export const GroupChatList: React.FC<GroupChatListProps> = ({
   // 过滤后的群聊
   const filteredGroupChats = useMemo(() => {
     return groupChats.filter(group => {
-      const groupAgents = getGroupAgents(group.agents);
+      const groupAgents = getGroupAgents(group.agents || []);
       const agentNames = groupAgents.map(a => a.name).join(' ');
       return fuzzyMatch(group.name, searchQuery) || fuzzyMatch(agentNames, searchQuery);
     });
@@ -102,7 +102,7 @@ export const GroupChatList: React.FC<GroupChatListProps> = ({
           </div>
         ) : (
           sortedGroupChats.map(group => {
-            const groupAgents = getGroupAgents(group.agents);
+            const groupAgents = getGroupAgents(group.agents || []);
             const isSelected = currentGroupId === group.id;
             
             return (

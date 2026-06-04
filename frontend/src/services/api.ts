@@ -115,8 +115,42 @@ export default {
   async chat(agentId: string, messages: any[], agentConfig: any) {
     const config = getConfig();
 
-    // API Key 优先级：Agent 自己的 > Settings 全局的
-    const token = agentConfig?.apiKey?.trim() || getToken();
+    // 2026-06-03 修复（老板核心需求"测多模型功能"）：优先用 model 真 key
+    // 逻辑：agent 选 model 时把 modelId 存 agent 字段；chat 时从 localStorage 拉对应 model 真 key
+    // 这样老板改 Settings 里 model 的 key → agent chat 立即用新 key
+    let token: string | null = null;
+    try {
+      // 优先用 agent.modelId 关联的 model 真 key
+      const modelId = agentConfig?.modelId;
+      if (modelId) {
+        const savedKeys: Record<string, string> = JSON.parse(localStorage.getItem('acp_model_apikeys') || '{}');
+        if (savedKeys[modelId]) {
+          token = savedKeys[modelId];
+          console.log(`[chat] 🔑 using model config key by modelId=${modelId} (keyLen=${token?.length})`);
+        }
+      }
+      // 否则按 model name 匹配
+      if (!token && agentConfig?.model) {
+        const configStr = localStorage.getItem('apiConfig');
+        if (configStr) {
+          const cfg = JSON.parse(configStr);
+          if (cfg.models && Array.isArray(cfg.models)) {
+            const savedKeys: Record<string, string> = JSON.parse(localStorage.getItem('acp_model_apikeys') || '{}');
+            const matched = cfg.models.find((m: any) => m.model === agentConfig.model || m.name === agentConfig.name);
+            if (matched && savedKeys[matched.id]) {
+              token = savedKeys[matched.id];
+              console.log(`[chat] 🔑 using model config key by name match (modelId=${matched.id}, keyLen=${token?.length})`);
+            }
+          }
+        }
+      }
+    } catch (e) {
+      console.warn('[chat] model key lookup failed:', e);
+    }
+    // 回退到 agent 自己的 key（如果上面没找到 model key）
+    if (!token) {
+      token = agentConfig?.apiKey?.trim() || getToken();
+    }
     if (!token) {
       throw new Error('请先在设置中配置 API Key');
     }

@@ -86,26 +86,13 @@ export const MessageList: React.FC = () => {
 
   const currentId = chatMode === 'group' ? currentGroupId : currentSingleSessionId;
 
+  // ✨ 修复 bug：不在 render body 创建 session，只读 store 状态
   let messages: Message[] = [];
   let groupSession: ChatSession | null = null;
   if (chatMode === 'group') {
     const currentGroup = groupChats.find(g => g.id === currentGroupId);
     if (currentGroup) {
       groupSession = sessions.find(s => s.id === currentGroupId);
-      if (!groupSession) {
-        // 自动创建群聊会话（如果没有）
-        const newSession: ChatSession = {
-          id: currentGroup.id,
-          title: currentGroup.name,
-          type: 'group',
-          messages: [],
-          participants: currentGroup.agents,
-          createdAt: Date.now(),
-          updatedAt: Date.now(),
-        };
-        useAppStore.getState().createGroupSession(newSession);
-        groupSession = newSession;
-      }
       messages = groupSession?.messages || [];
     }
   } else {

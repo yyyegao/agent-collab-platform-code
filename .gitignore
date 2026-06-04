@@ -44,3 +44,28 @@ yarn-error.log*
 
 # Uploads
 backend/uploads/
+
+# Backups (data snapshots, not code)
+backups/
+backend/bot-service/data/sessions.json
+backend/data/sessions.json
+
+# Backup files
+*.bak
+*.bak.*
+backend/*.bak
+backend/routes/*.bak
+backend/utils/*.bak
+frontend/**/*.bak
+
+# Test scripts
+test-*.js
+backend/test-*.js
+test-*.ts
+
+# Frontend build artifacts (synced from frontend/dist, redundant)
+backend/frontend-dist/
+
+# Pipeline runtime data
+backend/data/pipelines.json
+backend/data/agent-collab-platform-state.json

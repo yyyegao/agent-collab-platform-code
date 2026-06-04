@@ -100,6 +100,27 @@ const eventBus = new EventEmitter();
 eventBus.setMaxListeners(100);
 global._eventBus = eventBus;
 
+// ── 流水线（Pipeline）接力 Worker ────────────────────────────────
+// 监听 'pipeline_dispatch' 事件：触发对应子 agent 干活
+// 完成后自动触发下一步（pipeline 状态由 utils/pipeline.js 管理）
+// 全部完成后，dispatchPipeline() 内部会唤醒上帝把汇总呈现给用户
+eventBus.on('pipeline_dispatch', async (data) => {
+  const { pipelineId, stepIndex } = data;
+  console.log(`[PipelineWorker] 收到 dispatch 事件: pipelineId=${pipelineId} stepIndex=${stepIndex}`);
+  try {
+    const pipelineMod = require('./utils/pipeline');
+    const llmRoutes = require('./routes/llm');
+    await llmRoutes.triggerPipelineStep(pipelineId, stepIndex);
+  } catch (e) {
+    console.error(`[PipelineWorker] 触发步骤失败:`, e.message);
+    try {
+      const pipelineMod = require('./utils/pipeline');
+      pipelineMod.failCurrentStep(pipelineId, e.message);
+    } catch (e2) {}
+  }
+});
+console.log('[PipelineWorker] 启动，监听 pipeline_dispatch 事件');
+
 // ── 子Agent自动工作触发器 ────────────────────────────────────────
 // 监听 group_message，当有@子Agent 时，自动触发子Agent干活
 function startSubAgentAutoWorker() {
@@ -202,7 +223,11 @@ async function triggerSubAgentWork(groupId, subAgentId, taskContent) {
 
   // 构建发送给子Agent的消息上下文
   const systemPrompt = agent.systemPrompt || `你是一个名为 ${agent.name} 的 AI 助手。`;
-  let contextMessages = [{ role: 'system', content: systemPrompt }];
+  // ✨ 修复 #2：子 agent 在群组里被 @ 时加载自己的 MEMORY.md 和最近对话
+  let contextMessages = llmRouter.injectMemoryIntoMessages(
+    [{ role: 'system', content: systemPrompt }],
+    subAgentId
+  );
 
   // 加入群历史
   for (const msg of groupMessages) {
@@ -245,6 +270,7 @@ async function triggerSubAgentWork(groupId, subAgentId, taskContent) {
   const urlObj = new URL(baseUrl + chatPath);
   const options = {
     hostname: urlObj.hostname,
+    port: urlObj.port || (urlObj.protocol === 'https:' ? 443 : 80),
     path: urlObj.pathname,
     method: 'POST',
     headers: {

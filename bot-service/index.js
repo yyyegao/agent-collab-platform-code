@@ -157,7 +157,12 @@ async function main() {
   }
 
   // 启动时先刷新一次 Agent 列表，之后每分钟刷新一次
+  // 2026-06-03 修复：启动后立即多次尝试刷新 agent 列表
+  // （避免 backend 启动晚于 bot 时 agentCache 是空的）
   await refreshAgentList();
+  for (const delay of [1000, 3000, 8000, 20000]) {
+    setTimeout(refreshAgentList, delay);
+  }
   setInterval(refreshAgentList, AGENT_CACHE_TTL);
   console.log('[bot] Agent list heartbeat started (every 60s)');
 
@@ -183,11 +188,20 @@ async function refreshAgentList() {
   }
 }
 
+// ── 启动时间（2026-06-03 修复：避免重启后重复处理历史消息）──
+const BOT_START_TIME = Date.now();
+const STARTUP_GRACE_MS = 5000; // 启动后 5 秒内不处理任何消息（让 connection 稳定）
+
 // ── 消息处理 ─────────────────────────────────────────────────
 async function handleDirectMessage(mm, { channelId, userId, message }) {
+  // 启动宽限期内不处理消息（避免重启时 polling 拉到历史消息触发 LLM 循环）
+  if (Date.now() - BOT_START_TIME < STARTUP_GRACE_MS) {
+    console.log(`[bot] [startup-grace] Skipping message from ${userId}: "${message.substring(0, 50)}"`);
+    return;
+  }
+
   const text = message.trim();
   const state = userState.get(userId) || 'idle';
-
   console.log(`[bot] From ${userId} in ${channelId}: "${text}" (state: ${state})`);
 
   // 命令：切换 Agent
@@ -376,7 +390,14 @@ async function handleChatMessage(mm, channelId, userId, text) {
 
   } catch (e) {
     console.error('[bot] LLM error:', e.message, e.response?.data);
-    const msg = e.response?.data?.error || e.response?.data?.message || e.message;
+    // 2026-06-03 修复：之前 e.response.data.error 是对象，模板字符串插值会得到 [object Object]
+    // 正确做法：取对象的 message/code 字段，fallback 链：openai.error.message → openai.message → axios.message
+    const errBody = e.response?.data;
+    const errObj = errBody?.error;
+    const msg = (errObj && typeof errObj === 'object' && (errObj.message || errObj.code))
+      || (typeof errBody?.message === 'string' ? errBody.message : null)
+      || e.message
+      || '未知错误';
     replyMsg = `❌ 对话处理失败：${msg}`;
   }
 

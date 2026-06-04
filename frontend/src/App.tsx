@@ -137,7 +137,7 @@ const App: React.FC = () => {
           {isGroupMode ? (
             <div className="flex items-center gap-3">
               <div className="flex -space-x-2">
-                {agents.filter(a => currentGroup.agents.includes(a.id)).slice(0, 3).map((agent, idx) => (
+                {agents.filter(a => (currentGroup.agents || []).includes(a.id)).slice(0, 3).map((agent, idx) => (
                   <div
                     key={agent.id}
                     className="w-9 h-9 rounded-xl flex items-center justify-center text-white text-sm font-bold ring-2 ring-white"
@@ -153,14 +153,14 @@ const App: React.FC = () => {
               <div>
                 <h1 className="text-base font-semibold text-txt-primary">{currentGroup.name}</h1>
                 <p className="text-xs text-txt-muted">
-                  {agents.filter(a => currentGroup.agents.includes(a.id)).map(a => a.name).join(' · ')}
+                  {agents.filter(a => (currentGroup.agents || []).includes(a.id)).map(a => a.name).join(' · ')}
                 </p>
               </div>
             </div>
           ) : (
             <div>
-              <h1 className="text-base font-semibold text-txt-primary">Agent 协作平台</h1>
-              <p className="text-xs text-txt-muted">多 Agent 协作对话</p>
+              <h1 className="text-base font-semibold text-txt-primary">👋 欢迎回来</h1>
+              <p className="text-xs text-txt-muted">选择一个 Agent 开始单聊，或创建群组协同任务</p>
             </div>
           )}
           
@@ -235,7 +235,7 @@ const App: React.FC = () => {
         className={`hidden md:flex md:fixed md:left-0 md:top-0 md:bottom-0 sidebar-warm flex-col z-10 transition-all duration-300 ease-in-out ${sidebarExpanded ? 'md:w-64' : 'md:w-16'}`}
       >
         <div className={`p-3 border-b border-warm-200 flex items-center ${sidebarExpanded ? 'justify-start' : 'justify-center'} gap-2`}>
-          <img src="https://web-api.textin.com/ocr_image/external/c4c76097d1ef10ab.jpg" alt="logo" className={`h-8 object-contain transition-all duration-300 ${sidebarExpanded ? 'w-8' : 'w-10'}`} />
+          <img src="/antiy-tdc-logo.png" alt="安天测试与交付中心 Logo" className={`h-8 object-contain transition-all duration-300 ${sidebarExpanded ? 'w-8' : 'w-10'}`} />
           {sidebarExpanded && (
             <div className="flex flex-col min-w-0">
               <h1 className="text-base font-bold text-txt-primary whitespace-nowrap">Agent Collab</h1>

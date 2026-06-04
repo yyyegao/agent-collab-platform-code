@@ -62,10 +62,12 @@ export const KnowledgeBase: React.FC = () => {
   const filteredDocs = useMemo(() => {
     return documents.filter(doc => {
       const matchCategory = filterCategory === '全部' || doc.category === filterCategory;
-      const matchSearch = !searchQuery || 
-        doc.title.toLowerCase().includes(searchQuery.toLowerCase()) ||
-        doc.content.toLowerCase().includes(searchQuery.toLowerCase()) ||
-        (doc.tags && doc.tags.some(t => t.toLowerCase().includes(searchQuery.toLowerCase())));
+      // ✨ 修复 bug：防御 doc.content 为 undefined（之前后端 list 不返回 content 字段会触发）
+      const q = searchQuery.toLowerCase();
+      const matchSearch = !q || 
+        (doc.title && doc.title.toLowerCase().includes(q)) ||
+        (doc.content && doc.content.toLowerCase().includes(q)) ||
+        (doc.tags && doc.tags.some(t => t.toLowerCase().includes(q)));
       return matchCategory && matchSearch;
     });
   }, [documents, filterCategory, searchQuery]);

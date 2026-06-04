@@ -177,6 +177,12 @@ class MattermostClient {
           if (latest.user_id === this.botUserId) continue; // 跳过自己的消息
           if (this._processedPosts && this._processedPosts.has(latest.id)) continue;
 
+          // 2026-06-03 修复：polling emit 时也要 add postId（与 RTM posted 路径一致）
+          // 否则同一条历史消息会被每 3 秒的 polling 反复 emit
+          if (!this._processedPosts) this._processedPosts = new Set();
+          this._processedPosts.add(latest.id);
+          setTimeout(() => this._processedPosts?.delete(latest.id), 5 * 60 * 1000);
+
           // 触发 direct_message 事件
           this.emit('direct_message', {
             channelId: ch.id,

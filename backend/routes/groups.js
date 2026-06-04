@@ -30,7 +30,13 @@ router.get('/:id', (req, res) => {
 // POST /api/groups - Create new group
 router.post('/', (req, res) => {
   const { name, description, memberIds } = req.body;
-  if (!name) return res.status(400).json({ error: 'name is required' });
+  // ✨ 修复：拒绝空名字/空成员（之前产生 15+ 个"新群组"脏数据）
+  if (!name || !name.trim()) {
+    return res.status(400).json({ error: '群聊名称不能为空' });
+  }
+  if (!Array.isArray(memberIds) || memberIds.length < 2) {
+    return res.status(400).json({ error: '群聊至少需要 2 个 agent 成员' });
+  }
 
   const group = {
     id: uuidv4(),

@@ -66,6 +66,8 @@ router.get('/', (req, res) => {
     data: index.documents.map(d => ({
       id: d.id,
       title: d.title,
+      // ✨ 修复：补上 content 字段，供前端客户端搜索使用
+      content: d.content || '',
       category: d.category || '未分类',
       tags: d.tags || [],
       createdAt: d.createdAt,
@@ -227,8 +229,8 @@ router.get('/search/query', (req, res) => {
   const index = loadIndex();
   const query = q.toLowerCase();
   const results = index.documents.filter(d =>
-    d.title.toLowerCase().includes(query) ||
-    d.content.toLowerCase().includes(query) ||
+    (d.title || '').toLowerCase().includes(query) ||
+    (d.content || '').toLowerCase().includes(query) ||
     (d.tags && d.tags.some(t => t.toLowerCase().includes(query)))
   );
 

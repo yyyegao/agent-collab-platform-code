@@ -145,11 +145,17 @@ export const AgentConfigModal: React.FC<AgentConfigModalProps> = ({
     setSelectedModelId(modelId);
     const model = availableModels.find(m => m.id === modelId);
     if (model) {
+      // 2026-06-03 修复：后端 GET /api/models 把 apiKey 蒙版为 '******'
+      // 真 key 存在 sessionStorage（Settings 保存时写入）
+      const savedKeys: Record<string, string> = JSON.parse(
+        sessionStorage.getItem('acp_model_apikeys') || '{}'
+      );
+      const realKey = savedKeys[modelId] || (model.apiKey && model.apiKey !== '******' ? model.apiKey : '');
       setFormData(prev => ({
         ...prev,
         provider: model.provider,
         model: model.model,
-        apiKey: model.apiKey || prev.apiKey,
+        apiKey: realKey || prev.apiKey,
         baseUrl: model.baseUrl || prev.baseUrl,
         appId: model.appId || prev.appId,
       }));

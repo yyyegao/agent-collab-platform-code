@@ -289,6 +289,13 @@ router.post('/', async (req, res) => {
   try {
     const workspacePath = await workspaceManager.createWorkspace(agentId, name);
     agent.workspacePath = workspacePath;
+    // ✨ 修复 #4：将 workspacePath 持久化到 agents.json
+    const allAgents = readCollection('agents');
+    const idx = allAgents.findIndex(a => a.id === agentId);
+    if (idx >= 0) {
+      allAgents[idx].workspacePath = workspacePath;
+      writeCollection('agents', allAgents);
+    }
   } catch (err) {
     console.error('Failed to create workspace:', err);
   }

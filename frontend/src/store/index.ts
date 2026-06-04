@@ -185,18 +185,30 @@ export const useAppStore = create<any>((set: any, get: any) => ({
   addGroupChat: async (group: GroupChat) => {
     // 保存到后端
     try {
-      const res = await api.createGroup({
+      const res: any = await api.createGroup({
         name: group.name,
         description: group.description,
         memberIds: group.agents,
       });
-      // 使用后端返回的群组（包含真实ID）
+      // ✨ 修复：后端返回 memberIds，前端要的是 agents——做字段归一化
+      // 之前的 bug：group.agents=undefined → group.agents.includes() 抛错 → 白屏
+      const normalized: GroupChat = {
+        ...group,
+        id: res.id || group.id,
+        name: res.name || group.name,
+        description: res.description ?? group.description,
+        // ⚠️ 关键：兼容 memberIds（后端）和 agents（前端类型）
+        agents: Array.isArray(res.agents) ? res.agents
+              : Array.isArray(res.memberIds) ? res.memberIds
+              : group.agents,
+        createdAt: typeof res.createdAt === 'number' ? res.createdAt
+                 : group.createdAt || Date.now(),
+      };
       set((state: any) => ({
-        groupChats: [...state.groupChats, res],
-        currentGroupId: res.id,
+        groupChats: [...state.groupChats, normalized],
+        currentGroupId: normalized.id,
         chatMode: 'group',
-      }), {
-    });
+      }));
     } catch (error) {
       console.error('Failed to save group:', error);
       // 即使保存失败也添加到本地
@@ -210,9 +222,18 @@ export const useAppStore = create<any>((set: any, get: any) => ({
 
   loadGroups: async () => {
     try {
-      const res = await api.getGroups();
+      const res: any = await api.getGroups();
       if (res.groups) {
-        set({ groupChats: res.groups });
+        // ✨ 同样归一化：后端 memberIds → 前端 agents
+        const normalized = res.groups.map((g: any) => ({
+          ...g,
+          agents: Array.isArray(g.agents) ? g.agents
+                : Array.isArray(g.memberIds) ? g.memberIds
+                : [],
+          createdAt: typeof g.createdAt === 'number' ? g.createdAt
+                   : g.createdAt ? new Date(g.createdAt).getTime() : Date.now(),
+        }));
+        set({ groupChats: normalized });
       }
     } catch (error) {
       console.error('Failed to load groups:', error);
@@ -485,7 +506,7 @@ export const useAppStore = create<any>((set: any, get: any) => ({
     
     if (fromType === 'agent') {
       // Agent 发送的消息：提到其他 Agent 名字就会触发回复
-      targetAgentIds = group.agents.filter((id: string) => {
+      targetAgentIds = (group.agents || []).filter((id: string) => {
         const agent = state.agents.find((a: any) => a.id === id);
         if (!agent) return false;
         return allMentions.some((name: string) => agent.name.includes(name) || name.includes(agent.name.replace(/[^a-zA-Z\u4e00-\u9fa5]/g, '')));
@@ -493,7 +514,7 @@ export const useAppStore = create<any>((set: any, get: any) => ({
     } else {
       // 用户发送的消息：需要 @ 才会触发
       if (mentions.length > 0) {
-        targetAgentIds = group.agents.filter((id: string) => {
+        targetAgentIds = (group.agents || []).filter((id: string) => {
           const agent = state.agents.find((a: any) => a.id === id);
           return agent && mentions.some((n: string) => agent.name.includes(n));
         });
@@ -604,7 +625,7 @@ export const useAppStore = create<any>((set: any, get: any) => ({
         const mentionedNames = [...new Set([...replyMentionNames, ...nameMentions])];
         
         if (mentionedNames.length > 0) {
-          const mentionedAgentIds = group.agents.filter((id: string) => {
+          const mentionedAgentIds = (group.agents || []).filter((id: string) => {
             const agent = state.agents.find((a: AgentConfig) => a.id === id);
             if (!agent) return false;
             const cleanName = agent.name.replace(/[^\u4e00-\u9fa5a-zA-Z]/g, '');
